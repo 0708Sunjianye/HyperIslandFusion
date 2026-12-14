@@ -1,0 +1,23 @@
+package com.example.islandfusion
+fun main() {
+    check(RelayPolicy.validPackage("com.whatsapp", "com.example.islandfusion"))
+    check(!RelayPolicy.validPackage("com.xiaomi.xmsf", "com.example.islandfusion"))
+    check(!RelayPolicy.validPackage("com.example.islandfusion", "com.example.islandfusion"))
+    check(RelayPolicy.sensitiveText("Your verification code: 123456"))
+    check(RelayPolicy.sensitiveText("登录验证码 123456"))
+    check(!RelayPolicy.sensitiveText("文件下载完成"))
+    check(RelayPolicy.progress(200, 130, false) == 65)
+    check(RelayPolicy.progress(0, 1, false) == null)
+    check(RelayPolicy.progress(100, 200, false) == 100)
+    check(RelayPolicy.progress(100, 20, true) == null)
+    check(RelayPolicy.clean("  hello\nworld  ", 20) == "hello world")
+    val gate = RelayGate()
+    check(gate.accept("a", "x", 0))
+    check(!gate.accept("a", "x", 20_000))
+    check(!gate.accept("b", "y", 1_000))
+    check(gate.accept("b", "y", 20_000))
+    gate.remove("a")
+    check(gate.accept("a", "x", 40_000))
+    check(gate.accept("a", "x", 350_000))
+    println("RelayPolicy: all 17 checks passed")
+}

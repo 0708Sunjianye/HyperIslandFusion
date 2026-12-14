@@ -1,0 +1,21 @@
+package com.example.islandfusion
+
+import android.content.Context
+@SDK_IMPORTS@
+
+// The upstream SDK is used unchanged. This adapter uses only the README's publish API.
+object IslandBridge {
+    fun publish(context: Context, title: String, subtitle: String, source: String, progress: Int?, result: (String) -> Unit) {
+        try {
+            val builder = IslandDraftBuilder().title(title).subtitle(subtitle).source(source)
+            val draft = if (progress != null) builder.progress(progress).build() else builder.build()
+            IslandClient.get(context.applicationContext).publish(draft) { outcome ->
+                result(outcome.message.toString())
+            }
+        } catch (e: Exception) {
+            result("SDK 调用异常：${e.javaClass.simpleName}")
+        } catch (e: LinkageError) {
+            result("SDK 兼容性异常：${e.javaClass.simpleName}")
+        }
+    }
+}
