@@ -16,13 +16,19 @@ import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
 import android.util.LruCache
 
+internal object MessageTiming {
+    val seconds = listOf(3, 5, 10, 30, 60, 0)
+    fun read(prefs: SharedPreferences, pkg: String): Int =
+        prefs.getInt("duration:$pkg", 5).takeIf { it in seconds } ?: 5
+}
+
 class RelayService : NotificationListenerService() {
 
     private data class Candidate(
         val key: String, val sourceKey: String, val pkg: String, val label: String,
         val text: String, val mode: String, val progress: Int?, val signature: Int,
         val click: PendingIntent?, val chip: String, val cardTitle: String,
-        val originalIcon: Icon?, val sourcePostTime: Long, val sourceSignature: Int
+        val originalIcon: Icon?, val duration: Int
     )
     private data class Record(
         val id: Int, val candidate: Candidate, val sentAt: Long, val ttl: Long,
@@ -33,7 +39,6 @@ class RelayService : NotificationListenerService() {
     private val pending = mutableMapOf<String, Candidate>()
     private val scheduled = mutableMapOf<String, Runnable>()
     private val lastMessage = linkedMapOf<String, Int>()
-    private val dismissedByUs = mutableMapOf<String, Long>()
     private val icons = LruCache<String, Bitmap>(32)
     private var nextId = 10000
     private val tagName = "fusion_auto_island"
@@ -41,17 +46,37 @@ class RelayService : NotificationListenerService() {
     private val prefs get() = FusionState.prefs(this)
     private val nm get() = getSystemService(NotificationManager::class.java)
     private val listener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
-        if (key == "enabled" || key == "allowed" || key == "details" || key?.startsWith("mode:") == true) {
+        if (key == null || key == "enabled" || key == "allowed" || key == "details" ||
+            key.startsWith("mode:") || key.startsWith("duration:")) {
             main.post {
-                if (!prefs.getBoolean("enabled", false) || key == "details") clearAll()
-                else {
-                    val keys = (records.keys + pending.keys).toSet()
-                    for(k in keys) {
+                if (!FusionState.connected) return@post
+                if (key == null || !prefs.getBoolean("enabled", false) || key == "details") {
+                    clearAll()
+                } else {
+                    for (k in records.keys + pending.keys) {
                         val c = pending[k] ?: records[k]?.candidate ?: continue
-                        if(!allowed(c)) remove(k)
+                        if (!allowed(c)) remove(k)
                     }
                 }
+                lastMessage.clear()
+                restoreLinked()
             }
+        }
+    }
+
+    private fun linked(pkg: String) = prefs.getBoolean("enabled", false) &&
+        pkg in FusionState.allowed(this) && mode(pkg) == "message" && MessageTiming.read(prefs,pkg) == 0
+
+    // Replay only linked notifications. Timed alerts never replay on reconnect.
+    private fun restoreLinked() {
+        if (!prefs.getBoolean("enabled", false) || !FusionState.connected) return
+        val targets = FusionState.allowed(this).filter { linked(it) }.toSet()
+        if (targets.isEmpty()) return
+        val snapshot = runCatching { activeNotifications }.getOrNull() ?: return
+        for (item in snapshot.sortedByDescending { it.postTime }) {
+            if (item.packageName !in targets) continue
+            val k = "message:${item.packageName}"
+            if (k !in records && k !in pending) onNotificationPosted(item)
         }
     }
 
@@ -66,6 +91,7 @@ class RelayService : NotificationListenerService() {
         runCatching { activeNotifications?.forEach {
             if (RelayPolicy.validPackage(it.packageName,packageName)) FusionState.observe(it.packageName)
         } }
+        restoreLinked()
     }
     override fun onListenerDisconnected() {
         FusionState.connected = false; clearAll(); super.onListenerDisconnected()
@@ -78,7 +104,8 @@ class RelayService : NotificationListenerService() {
 
     private fun mode(pkg: String) = prefs.getString("mode:$pkg", "progress") ?: "progress"
     private fun allowed(c: Candidate) =
-        prefs.getBoolean("enabled",false) && c.pkg in FusionState.allowed(this) && mode(c.pkg) == c.mode
+        prefs.getBoolean("enabled",false) && c.pkg in FusionState.allowed(this) && mode(c.pkg) == c.mode &&
+        (c.mode != "message" || c.duration == MessageTiming.read(prefs,c.pkg))
 
 
     private data class MessageFields(
@@ -178,19 +205,19 @@ class RelayService : NotificationListenerService() {
         }
         val signature = listOf(fields.signature,progress,detail,chip,cardTitle).hashCode()
         if(selectedMode == "message") {
-            if(lastMessage[sbn.key] == signature) return
+            if(lastMessage[sbn.key] == signature && !linked(pkg)) return
             lastMessage[sbn.key] = signature
             if(lastMessage.size > 256) lastMessage.remove(lastMessage.keys.first())
         }
         val key = if(selectedMode == "message") "message:$pkg" else sbn.key
         queue(Candidate(key,sbn.key,pkg,label,detail,selectedMode,progress,signature,n.contentIntent,
-            chip,cardTitle,n.smallIcon,sbn.postTime,fields.signature))
+            chip,cardTitle,n.smallIcon,if (selectedMode == "message") MessageTiming.read(prefs,pkg) else 300))
     }
 
     private fun queue(c: Candidate) {
         if(!allowed(c)) return
         val old = records[c.key]
-        if(old != null && old.candidate.signature == c.signature &&
+        if(c.key !in pending && old != null && old.candidate.signature == c.signature &&
             old.candidate.sourceKey == c.sourceKey) return
         if(old == null && c.key !in pending && (records.keys + pending.keys).toSet().size >= 4) return
         pending[c.key] = c
@@ -226,9 +253,16 @@ class RelayService : NotificationListenerService() {
             }
             val old = records[key]
             val id = old?.id ?: nextId++
-            val ttl = if(c.mode == "message") 5000L else 300000L
-            val channelId = "fusion_live_relay"
-            nm.createNotificationChannel(NotificationChannel(channelId,"Fusion 自动超级岛",NotificationManager.IMPORTANCE_HIGH))
+            val ttl = c.duration * 1000L
+            val channelId = if (c.mode == "message") "fusion_messages_v4" else "fusion_live_relay"
+            val channel = if (c.mode == "message") {
+                NotificationChannel(channelId, "消息岛（静音）", NotificationManager.IMPORTANCE_LOW).apply {
+                    setSound(null, null)
+                    enableVibration(false)
+                    setShowBadge(false)
+                }
+            } else NotificationChannel(channelId, "Fusion 自动超级岛", NotificationManager.IMPORTANCE_HIGH)
+            nm.createNotificationChannel(channel)
             val builder = Notification.Builder(this,channelId)
                 .setSmallIcon(android.R.drawable.ic_popup_sync)
                 .setContentTitle(c.cardTitle)
@@ -238,7 +272,7 @@ class RelayService : NotificationListenerService() {
                 .setOngoing(true)
                 .setRequestPromotedOngoing(true)
                 .setShortCriticalText(c.chip)
-                .setTimeoutAfter(ttl)
+            if (ttl > 0L) builder.setTimeoutAfter(ttl)
             // Use source small icon when accessible. Some SystemUI versions still use Fusion's attribution.
             c.originalIcon?.let { icon ->
                 if(runCatching { icon.loadDrawable(this) != null }.getOrDefault(false)) {
@@ -250,57 +284,32 @@ class RelayService : NotificationListenerService() {
             c.click?.let { builder.setContentIntent(it) }
             nm.notify(tagName,id,builder.build())
             old?.expiry?.let { main.removeCallbacks(it) }
-            val expiry = Runnable { remove(key) }
-            records[key] = Record(id,c,SystemClock.elapsedRealtime(),ttl,expiry)
-            main.postDelayed(expiry,ttl)
-            FusionState.status = "已发送：${c.label}" + (c.progress?.let { " $it%" } ?: "")
-            if(c.mode == "message" && prefs.getBoolean("dismiss_source:${c.pkg}",false)) {
-                main.postDelayed({ maybeDismissOriginal(c,id) }, 650L)
+            val expiry = Runnable {
+                if (key in pending) flush(key) else remove(key)
             }
+            records[key] = Record(id,c,SystemClock.elapsedRealtime(),ttl,expiry)
+            if (ttl > 0L) main.postDelayed(expiry,ttl)
+            FusionState.status = "已发送：${c.label}" + (c.progress?.let { " $it%" } ?: "")
         } catch(e: Exception) {
             FusionState.status = "自动上岛异常：${e.javaClass.simpleName}"
         }
     }
 
-    // Opt-in only. Verify promotion and the exact latest clearable source before dismissing.
-    // Dismissal cannot be undone; never dismiss progress/ongoing notifications.
-    private fun maybeDismissOriginal(c: Candidate, id: Int) {
-        if (!FusionState.connected || !allowed(c) || c.mode != "message" ||
-            c.click == null || !prefs.getBoolean("dismiss_source:${c.pkg}",false)) return
-        val current = records[c.key] ?: return
-        if(current.id != id || current.candidate != c || c.key in pending) return
-        runCatching {
-            val promoted = nm.activeNotifications.firstOrNull {
-                it.tag == tagName && it.id == id
-            }?.notification ?: return
-            if((promoted.flags and Notification.FLAG_PROMOTED_ONGOING) == 0) return
-            val original = getActiveNotifications(arrayOf(c.sourceKey))?.firstOrNull {
-                it.key == c.sourceKey && it.packageName == c.pkg && it.postTime == c.sourcePostTime
-            } ?: return
-            if(!original.isClearable || original.notification.visibility == Notification.VISIBILITY_SECRET) return
-            if((original.notification.flags and (Notification.FLAG_ONGOING_EVENT or Notification.FLAG_GROUP_SUMMARY)) != 0) return
-            val fields = messageFields(original.notification)
-            if(fields.signature != c.sourceSignature || RelayPolicy.sensitiveText(fields.searchable)) return
-            dismissedByUs[c.sourceKey] = c.sourcePostTime
-            try {
-                cancelNotification(c.sourceKey)
-            } catch(e: Exception) {
-                dismissedByUs.remove(c.sourceKey)
-            }
-            main.postDelayed({
-                if(dismissedByUs[c.sourceKey] == c.sourcePostTime) dismissedByUs.remove(c.sourceKey)
-            },3000L)
-        }
-    }
     override fun onNotificationRemoved(
         sbn: StatusBarNotification,
         rankingMap: NotificationListenerService.RankingMap,
         reason: Int
     ) {
-        if(sbn.packageName == packageName) return
+        if (sbn.packageName == packageName) {
+            if (sbn.tag == tagName) {
+                val k = records.entries.firstOrNull { it.value.id == sbn.id }?.key ?: return
+                val old = records.remove(k) ?: return
+                main.removeCallbacks(old.expiry)
+                // A user dismissal must not cancel the source or immediately repost the card.
+            }
+            return
+        }
         lastMessage.remove(sbn.key)
-        val own = dismissedByUs.remove(sbn.key)
-        if(reason == NotificationListenerService.REASON_LISTENER_CANCEL && own == sbn.postTime) return
         removeSource(sbn.key)
     }
     private fun removeSource(sourceKey: String) {
@@ -309,7 +318,13 @@ class RelayService : NotificationListenerService() {
             // New message may have superseded an older one from the same app.
             val next = pending[k]
             if(next != null && next.sourceKey != sourceKey) continue
-            if(next?.sourceKey == sourceKey || records[k]?.candidate?.sourceKey == sourceKey) remove(k)
+            if(next?.sourceKey == sourceKey || records[k]?.candidate?.sourceKey == sourceKey) {
+                val old = next ?: records[k]?.candidate
+                remove(k)
+                if (old != null && old.duration == 0) {
+                    main.post { restoreLinked() }
+                }
+            }
         }
     }
     private fun remove(key: String) {
@@ -322,6 +337,6 @@ class RelayService : NotificationListenerService() {
     }
     private fun clearAll() {
         (records.keys + pending.keys + scheduled.keys).toSet().forEach { remove(it) }
-        lastMessage.clear(); dismissedByUs.clear()
+        lastMessage.clear()
     }
 }
