@@ -2,18 +2,23 @@
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
     <uses-permission android:name="android.permission.POST_PROMOTED_NOTIFICATIONS"/>
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED"/>
+    <uses-permission android:name="moe.shizuku.manager.permission.API_V23"/>
     <queries>
         <intent>
             <action android:name="android.intent.action.MAIN"/>
             <category android:name="android.intent.category.LAUNCHER"/>
         </intent>
     </queries>
-    <application android:label="超级岛 Fusion" android:theme="@style/AppTheme" android:allowBackup="false" android:supportsRtl="true">
-        <activity android:name=".IslandProbeActivity" android:resizeableActivity="true" android:exported="false" android:excludeFromRecents="true" android:taskAffinity="com.example.islandfusion.probe"/>
+    <application android:label="Fusion 小窗测试" android:theme="@style/AppTheme" android:allowBackup="false" android:supportsRtl="true">
+        <meta-data android:name="moe.shizuku.privileged.api_version" android:value="13"/>
+        <provider android:name="rikka.shizuku.ShizukuProvider" android:authorities="${applicationId}.shizuku"
+            android:enabled="true" android:exported="true" android:multiprocess="false"
+            android:permission="android.permission.INTERACT_ACROSS_USERS_FULL"/>
+        <activity android:name=".IslandProbeActivity" android:resizeableActivity="true" android:exported="false" android:excludeFromRecents="true" android:taskAffinity="${applicationId}.probe"/>
         <activity android:name=".MainActivity" android:excludeFromRecents="true" android:exported="true">
             <intent-filter><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent-filter>
         </activity>
-        <service android:name=".RelayService" android:stopWithTask="false" android:label="超级岛 Fusion 通知转换" android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE" android:exported="true">
+        <service android:name=".RelayService" android:stopWithTask="false" android:label="Fusion 小窗测试 通知转换" android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE" android:exported="true">
             <intent-filter><action android:name="android.service.notification.NotificationListenerService"/></intent-filter>
         </service>
         <service android:name=".ListenerCheckJob" android:permission="android.permission.BIND_JOB_SERVICE" android:exported="true"/>

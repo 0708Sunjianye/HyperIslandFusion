@@ -37,6 +37,7 @@ class MainActivity : Activity() {
     private var refreshGeneration = 0
     private val main = Handler(Looper.getMainLooper())
     private val prefs get() = FusionState.prefs(this)
+    private lateinit var windowCheck: WindowCheck
     private val ink = Color.rgb(28, 38, 48)
     private val muted = Color.rgb(87, 100, 113)
     private val accent = Color.rgb(19, 99, 115)
@@ -69,6 +70,7 @@ class MainActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        windowCheck = WindowCheck(this)
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setBackgroundColor(Color.rgb(245, 247, 249))
@@ -83,8 +85,8 @@ class MainActivity : Activity() {
         }
         root.addView(header)
         header.addView(text("超级岛 Fusion", 26f).apply { setTypeface(null, Typeface.BOLD) })
-        header.addView(text("0.7.0 Alpha · 整合实验", 12f, muted))
-        header.addView(text("原生双向小窗与一次性授权：未验证", 12f, muted))
+        header.addView(text("0.7.1 · Shizuku 小窗测试", 12f, muted))
+        header.addView(text("微信窗口测试独立于上岛，无需开启通知监听", 12f, muted))
         status = text("", 13f, muted).apply { setPadding(0, dp(8), 0, dp(4)) }
         header.addView(status)
         val permissionRow = paddedRow()
@@ -140,7 +142,8 @@ class MainActivity : Activity() {
         }
         root.addView(list, LinearLayout.LayoutParams(-1, 0, 1f))
         val bottom = paddedRow().apply { setPadding(dp(12),0,dp(12),0) }
-        bottom.addView(button("原生岛实验") { openLab() }, LinearLayout.LayoutParams(0,-2,1f))
+        bottom.addView(button("微信小窗") { windowCheck.show() }, LinearLayout.LayoutParams(0,-2,1f))
+        bottom.addView(button("旧版实验") { openLab() }, LinearLayout.LayoutParams(0,-2,1f))
         bottom.addView(button("监听诊断") { diagnostics() }, LinearLayout.LayoutParams(0,-2,1f))
         root.addView(bottom)
     }
@@ -439,7 +442,7 @@ class MainActivity : Activity() {
         super.onResume(); ListenerHealth.sync(this); loadApps(); main.removeCallbacks(tick); main.post(tick)
     }
     override fun onPause() { main.removeCallbacks(tick); super.onPause() }
-    override fun onDestroy() { refreshGeneration++; main.removeCallbacksAndMessages(null); super.onDestroy() }
+    override fun onDestroy() { if (::windowCheck.isInitialized) windowCheck.close(); refreshGeneration++; main.removeCallbacksAndMessages(null); super.onDestroy() }
 }
 
 
