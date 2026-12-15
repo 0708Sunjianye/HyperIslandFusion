@@ -271,7 +271,7 @@ class RelayService : NotificationListenerService() {
         if(!allowed(c) || !FusionState.connected) { remove(key); return }
         if(Build.VERSION.SDK_INT < 37) return
         try {
-            val mi = c.route == "mi"
+            val mi = c.route == "mi" || c.route == "mi1"
             if(!nm.areNotificationsEnabled() || (!mi && !nm.canPostPromotedNotifications())) {
                 remove(key); FusionState.status = "实况通知权限不可用"; return
             }
@@ -308,7 +308,8 @@ class RelayService : NotificationListenerService() {
             val built = builder.build()
             if (mi) IslandLab.attach(built, c.cardTitle, c.text, c.chip, c.duration,
                 appBitmap(c.pkg)?.let { Icon.createWithBitmap(it) }
-                    ?: Icon.createWithResource(this, android.R.drawable.ic_dialog_info))
+                    ?: Icon.createWithResource(this, android.R.drawable.ic_dialog_info),
+                if (c.route == "mi1") 1 else 2)
             nm.notify(tagName,id,built)
             old?.expiry?.let { main.removeCallbacks(it) }
             val expiry = Runnable {
@@ -463,8 +464,8 @@ internal object IslandLab {
     const val CHANNEL = "fusion_xiaomi_v6"
     const val TEST = 9002
     var service: java.lang.ref.WeakReference<RelayService>? = null
-    val routes = listOf("mi", "android", "source")
-    val names = listOf("小米协议（实验）", "Android 实况", "仅原通知（不上岛）")
+    val routes = listOf("mi1", "mi", "android", "source")
+    val names = listOf("小米 A · 属性 1", "小米 B · 属性 2（原版）", "Android 实况", "仅原通知（不上岛）")
     fun route(prefs: SharedPreferences, pkg: String): String {
         val default = if (prefs.getBoolean("bar:$pkg", false)) "source" else "android"
         return prefs.getString("route:$pkg", default)?.takeIf { it in routes } ?: default
@@ -476,12 +477,13 @@ internal object IslandLab {
     }
 
     // Xiaomi client-side island schema. Use our own business name and original activity intent.
-    fun attach(n: Notification, title: String, detail: String, chip: String, seconds: Int, icon: Icon) {
+    fun attach(n: Notification, title: String, detail: String, chip: String, seconds: Int, icon: Icon, property: Int) {
+        require(property == 1 || property == 2)
         val imageKey = "miui.focus.pic_fusion"
         val pic = JSONObject().put("type",1).put("pic",imageKey)
         val left = JSONObject().put("type",1).put("picInfo",pic)
             .put("textInfo",JSONObject().put("title",chip).put("useHighLight",false))
-        val island = JSONObject().put("islandProperty",2)
+        val island = JSONObject().put("islandProperty",property)
             .put("bigIslandArea", JSONObject().put("imageTextInfoLeft",left).put("picInfo",pic))
             .put("smallIslandArea",JSONObject().put("picInfo",pic))
         if (seconds > 0) island.put("islandTimeout",seconds)
@@ -512,9 +514,26 @@ internal object IslandLab {
                 val mi = runCatching {
                     val raw = n.extras.getString("miui.focus.param")
                     if (raw == null) "无" else {
-                        val island = JSONObject(raw).optJSONObject("param_v2")?.optJSONObject("param_island")
-                        if (island == null) "有参数，未见岛字段"
-                        else "有岛字段 · 属性 " + island.optInt("islandProperty", -1)
+                        val data = JSONObject(raw).optJSONObject("param_v2")
+                        val island = data?.optJSONObject("param_island")
+                        if (data == null || island == null) "有参数，未见岛字段"
+                        else {
+                            fun flag(obj: JSONObject, key: String): String = when {
+                                !obj.has(key) -> "未填"
+                                obj.optBoolean(key) -> "是"
+                                else -> "否"
+                            }
+                            val big = island.optJSONObject("bigIslandArea")
+                            val small = island.optJSONObject("smallIslandArea")
+                            val base = data.optJSONObject("baseInfo")
+                            val layout = listOf("imageTextInfoLeft","imageTextInfoRight","picInfo","textInfo")
+                                .filter { big?.has(it) == true }.joinToString("+").ifEmpty { "其他" }
+                            val pics = n.extras.getBundle("miui.focus.pics")?.size() ?: 0
+                            "属性 ${island.optInt("islandProperty",-1)} · 协议 ${data.optInt("protocol",-1)}" +
+                                "\n首展 ${flag(data,"islandFirstFloat")} · 持续 ${flag(data,"updatable")}" +
+                                "\n大岛 $layout\n小岛 ${small != null} · 图 ${pics} · 基础类型 ${base?.optInt("type",-1) ?: -1}" +
+                                "\n操作数 ${n.actions?.size ?: 0} · 持续标志 ${item.isOngoing}"
+                        }
                     }
                 }.getOrDefault("格式未知")
                 val live = (n.flags and Notification.FLAG_PROMOTED_ONGOING) != 0
@@ -525,7 +544,7 @@ internal object IslandLab {
                     pi.creatorPackage == item.packageName -> "同应用入口"
                     else -> "跨应用入口"
                 }
-                "$label · $target\n小米 $mi · 实况提升 $live"
+                "$label · $target\n小米 $mi\nAndroid 实况提升 $live"
             }
         return rows.joinToString("\n\n").ifEmpty { "当前未检测到时钟或 Fusion 通知" }
     }
