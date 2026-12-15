@@ -1,6 +1,14 @@
 package com.example.islandfusion
 
 import android.app.Notification
+import android.app.job.JobInfo
+import android.app.job.JobScheduler
+import android.app.job.JobService
+import android.app.job.JobParameters
+import android.content.ComponentName
+import android.content.Context
+import android.content.BroadcastReceiver
+import android.content.Intent
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
@@ -86,6 +94,8 @@ class RelayService : NotificationListenerService() {
     override fun onListenerConnected() {
         super.onListenerConnected()
         FusionState.connected = true
+        ListenerHealth.mark(this, "连接")
+        ListenerHealth.sync(this)
         nm.activeNotifications.filter { it.tag == tagName }.forEach { nm.cancel(tagName,it.id) }
         FusionState.status = "自动上岛已就绪"
         runCatching { activeNotifications?.forEach {
@@ -94,12 +104,17 @@ class RelayService : NotificationListenerService() {
         restoreLinked()
     }
     override fun onListenerDisconnected() {
-        FusionState.connected = false; clearAll(); super.onListenerDisconnected()
+        FusionState.connected = false
+        clearAll()
+        super.onListenerDisconnected()
+        ListenerHealth.mark(this, "断开")
+        ListenerHealth.recover(this)
     }
     override fun onDestroy() {
         prefs.unregisterOnSharedPreferenceChangeListener(listener)
         FusionState.connected = false; clearAll(); main.removeCallbacksAndMessages(null)
         super.onDestroy()
+        ListenerHealth.recover(applicationContext)
     }
 
     private fun mode(pkg: String) = prefs.getString("mode:$pkg", "progress") ?: "progress"
@@ -289,6 +304,7 @@ class RelayService : NotificationListenerService() {
             }
             records[key] = Record(id,c,SystemClock.elapsedRealtime(),ttl,expiry)
             if (ttl > 0L) main.postDelayed(expiry,ttl)
+            if (c.mode == "message") ListenerHealth.mark(this, "消息转发")
             FusionState.status = "已发送：${c.label}" + (c.progress?.let { " $it%" } ?: "")
         } catch(e: Exception) {
             FusionState.status = "自动上岛异常：${e.javaClass.simpleName}"
@@ -338,5 +354,94 @@ class RelayService : NotificationListenerService() {
     private fun clearAll() {
         (records.keys + pending.keys + scheduled.keys).toSet().forEach { remove(it) }
         lastMessage.clear()
+    }
+}
+
+// Keep the UI, listener and scheduler in the same default application process.
+internal object ListenerHealth {
+    private const val JOB = 41027
+    private var lastRequest = -60000L
+    private fun log(ctx: Context) = ctx.getSharedPreferences("listener_health", Context.MODE_PRIVATE)
+    fun mark(ctx: Context, event: String) {
+        log(ctx).edit().putLong(event, System.currentTimeMillis()).apply()
+    }
+    fun granted(ctx: Context): Boolean = runCatching {
+        val manager = ctx.getSystemService(NotificationManager::class.java) ?: return false
+        manager.isNotificationListenerAccessGranted(ComponentName(ctx, RelayService::class.java))
+    }.getOrDefault(false)
+
+    private fun wanted(ctx: Context) = FusionState.prefs(ctx).getBoolean("enabled", false) && granted(ctx)
+
+    fun recover(ctx: Context) {
+        if (FusionState.connected || !wanted(ctx)) return
+        val now = SystemClock.elapsedRealtime()
+        if (now - lastRequest < 30000L) return
+        lastRequest = now
+        runCatching {
+            NotificationListenerService.requestRebind(ComponentName(ctx, RelayService::class.java))
+            mark(ctx, "请求重连")
+        }.onFailure { mark(ctx, "请求异常") }
+    }
+
+    fun sync(ctx: Context) {
+        val jobs = ctx.getSystemService(JobScheduler::class.java) ?: return
+        runCatching {
+            if (!wanted(ctx)) {
+                jobs.cancel(JOB)
+            } else {
+                if (jobs.getPendingJob(JOB) == null) {
+                    val job = JobInfo.Builder(JOB, ComponentName(ctx, ListenerCheckJob::class.java))
+                        .setPeriodic(15 * 60 * 1000L)
+                        .build()
+                    if (jobs.schedule(job) != JobScheduler.RESULT_SUCCESS) mark(ctx, "调度失败")
+                }
+            }
+        }.onFailure { mark(ctx, "调度失败") }
+        recover(ctx)
+    }
+
+    fun report(ctx: Context): String {
+        val formatter = java.text.SimpleDateFormat("MM-dd HH:mm:ss", java.util.Locale.CHINA)
+        val history = log(ctx)
+        val lines = listOf("连接","断开","请求重连","请求异常","定期检查","调度失败","消息转发").map { label ->
+            val time = history.getLong(label, 0L)
+            label + "  " + if (time > 0L) formatter.format(java.util.Date(time)) else "暂无"
+        }
+        val scheduled = runCatching {
+            ctx.getSystemService(JobScheduler::class.java)?.getPendingJob(JOB) != null
+        }.getOrDefault(false)
+        val exit = runCatching {
+            val am = ctx.getSystemService(android.app.ActivityManager::class.java)
+            am?.getHistoricalProcessExitReasons(ctx.packageName, 0, 1)?.firstOrNull()?.let {
+                val cause = when (it.reason) {
+                    android.app.ApplicationExitInfo.REASON_USER_REQUESTED -> "用户操作或任务清理"
+                    android.app.ApplicationExitInfo.REASON_LOW_MEMORY -> "内存不足"
+                    android.app.ApplicationExitInfo.REASON_CRASH -> "应用崩溃"
+                    android.app.ApplicationExitInfo.REASON_ANR -> "应用无响应"
+                    else -> "系统原因码 ${it.reason}"
+                }
+                formatter.format(java.util.Date(it.timestamp)) + " " + cause
+            }
+        }.getOrNull()
+        return "监听授权  " + (if (granted(ctx)) "已开启" else "未开启") +
+            "\n定期检查  " + (if (scheduled) "已安排" else "未安排") +
+            "\n" + lines.joinToString("\n") + "\n上次退出  " + (exit ?: "暂无")
+    }
+}
+
+class ListenerCheckJob : JobService() {
+    override fun onStartJob(params: JobParameters): Boolean {
+        ListenerHealth.mark(this, "定期检查")
+        ListenerHealth.sync(this)
+        return false
+    }
+    override fun onStopJob(params: JobParameters): Boolean = false
+}
+
+class FusionStartup : BroadcastReceiver() {
+    override fun onReceive(context: Context, intent: Intent) {
+        if (intent.action == Intent.ACTION_BOOT_COMPLETED || intent.action == Intent.ACTION_MY_PACKAGE_REPLACED) {
+            ListenerHealth.sync(context)
+        }
     }
 }
