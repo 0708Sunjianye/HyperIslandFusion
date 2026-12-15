@@ -7,7 +7,6 @@ import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.content.Intent
-import android.content.pm.PackageManager
 import android.graphics.drawable.Icon
 import android.net.Uri
 import android.os.Build
@@ -87,20 +86,46 @@ class MainActivity : Activity() {
 
         root.addView(
             text(
-                "0.1.2 Debug · 小米 14 Pro / OS 4\n" +
+                "0.1.3 Debug · 小米 14 Pro / OS 4\n" +
                 "免 Root · 无 Shizuku 依赖\n" +
-                "原生 SDK + 官方接口对照测试"
+                "SDK + 官方接口 + Live Updates"
             )
         )
 
         status = text("")
         root.addView(status)
 
+        // 权限检测
+
         root.addView(
             button("检测超级岛权限") {
                 checkIslandPermission()
             }
         )
+
+        // Android Live Updates 测试
+
+        root.addView(
+            button("Android Live Updates 测试") {
+                testLiveUpdates()
+            }
+        )
+
+        root.addView(
+            button("检查 Live Updates 状态") {
+                checkLiveUpdates()
+            }
+        )
+
+        root.addView(
+            button("清除 Live Updates 测试通知") {
+                getSystemService(
+                    NotificationManager::class.java
+                ).cancel(9002)
+            }
+        )
+
+        // 小米官方接口测试
 
         root.addView(
             button("官方接口超级岛测试") {
@@ -115,6 +140,8 @@ class MainActivity : Activity() {
                 ).cancel(9001)
             }
         )
+
+        // 普通通知发送权限
 
         root.addView(
             button("1. 授予通知发送权限") {
@@ -134,6 +161,8 @@ class MainActivity : Activity() {
                 }
             }
         )
+
+        // 原版 SDK 测试
 
         root.addView(
             button("2. 发送原生超级岛测试（65%）") {
@@ -171,6 +200,8 @@ class MainActivity : Activity() {
                 "仅显示普通通知不算测试成功。"
             )
         )
+
+        // 通知监听权限
 
         root.addView(
             button("3. 打开通知使用权设置") {
@@ -214,6 +245,8 @@ class MainActivity : Activity() {
                 }
             }
         )
+
+        // 应用白名单
 
         root.addView(text("应用白名单", 21f))
 
@@ -282,7 +315,7 @@ class MainActivity : Activity() {
         refreshList()
     }
 
-    // 超级岛权限诊断
+    // 小米超级岛权限诊断
 
     private fun checkIslandPermission() {
         Thread {
@@ -333,6 +366,145 @@ class MainActivity : Activity() {
             }
 
         }.start()
+    }
+
+    // Android 原生 Live Updates 测试
+
+    private fun testLiveUpdates() {
+
+        if (Build.VERSION.SDK_INT < 37) {
+            Toast.makeText(
+                this,
+                "当前测试版本面向 Android 17",
+                Toast.LENGTH_SHORT
+            ).show()
+            return
+        }
+
+        try {
+
+            val nm = getSystemService(
+                NotificationManager::class.java
+            )
+
+            if (!nm.areNotificationsEnabled()) {
+                Toast.makeText(
+                    this,
+                    "请先授予通知发送权限",
+                    Toast.LENGTH_SHORT
+                ).show()
+                return
+            }
+
+            val channelId = "fusion_live_updates"
+
+            val channel = NotificationChannel(
+                channelId,
+                "Android 实况通知",
+                NotificationManager.IMPORTANCE_HIGH
+            )
+
+            nm.createNotificationChannel(channel)
+
+            val notification = Notification.Builder(
+                this,
+                channelId
+            )
+                .setSmallIcon(
+                    android.R.drawable.ic_popup_sync
+                )
+                .setContentTitle("Fusion Live Updates")
+                .setContentText("实验进度 65%")
+                .setOngoing(true)
+                .setOnlyAlertOnce(true)
+                .setRequestPromotedOngoing(true)
+                .setShortCriticalText("65%")
+                .setProgress(100, 65, false)
+                .setTimeoutAfter(120000L)
+                .build()
+
+            nm.cancel(9002)
+            nm.notify(9002, notification)
+
+            Toast.makeText(
+                this,
+                "Live Updates 实况通知请求已发送",
+                Toast.LENGTH_SHORT
+            ).show()
+
+        } catch (e: Exception) {
+
+            AlertDialog.Builder(this)
+                .setTitle("Live Updates 测试失败")
+                .setMessage(
+                    "${e.javaClass.simpleName}\n${e.message}"
+                )
+                .setPositiveButton("确定", null)
+                .show()
+        }
+    }
+
+    // 查询 Live Updates 实际状态
+
+    private fun checkLiveUpdates() {
+
+        if (Build.VERSION.SDK_INT < 37) {
+            Toast.makeText(
+                this,
+                "当前测试版本面向 Android 17",
+                Toast.LENGTH_SHORT
+            ).show()
+            return
+        }
+
+        try {
+
+            val nm = getSystemService(
+                NotificationManager::class.java
+            )
+
+            val active = nm.activeNotifications
+                .firstOrNull { it.id == 9002 }
+                ?.notification
+
+            val allowed =
+                nm.canPostPromotedNotifications()
+
+            val eligible =
+                active?.hasPromotableCharacteristics()
+
+            val promoted = active?.let {
+                (
+                    it.flags and
+                    Notification.FLAG_PROMOTED_ONGOING
+                ) != 0
+            }
+
+            AlertDialog.Builder(this)
+                .setTitle("Live Updates 诊断")
+                .setMessage(
+                    "Android: ${Build.VERSION.RELEASE}\n" +
+                    "API: ${Build.VERSION.SDK_INT}\n\n" +
+                    "Allowed: $allowed\n" +
+                    "Eligible: $eligible\n" +
+                    "Promoted: $promoted\n\n" +
+                    "Allowed：系统是否允许实况通知\n" +
+                    "Eligible：通知是否符合实况要求\n" +
+                    "Promoted：系统是否已提升通知"
+                )
+                .setPositiveButton("确定", null)
+                .show()
+
+        } catch (e: Exception) {
+
+            AlertDialog.Builder(this)
+                .setTitle("Live Updates 诊断失败")
+                .setMessage(
+                    "${e.javaClass.simpleName}\n${e.message}"
+                )
+                .setPositiveButton("确定", null)
+                .show()
+        }
     }
 
     // 小米官方通知格式对照测试
@@ -469,6 +641,8 @@ class MainActivity : Activity() {
         }
     }
 
+    // 刷新最近发送过通知的应用
+
     private fun refreshChoices() {
 
         val values = FusionState.observed()
@@ -481,6 +655,8 @@ class MainActivity : Activity() {
         )
     }
 
+    // 刷新应用白名单
+
     private fun refreshList() {
 
         list.removeAllViews()
@@ -492,6 +668,7 @@ class MainActivity : Activity() {
         }
 
         values.forEach { p ->
+
             list.addView(
                 button("移除 $p") {
                     FusionState.remove(this, p)
@@ -500,6 +677,8 @@ class MainActivity : Activity() {
             )
         }
     }
+
+    // 刷新主界面运行状态
 
     private fun refreshStatus() {
 
