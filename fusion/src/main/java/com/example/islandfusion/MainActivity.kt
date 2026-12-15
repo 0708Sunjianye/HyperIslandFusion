@@ -83,7 +83,7 @@ class MainActivity : Activity() {
         }
         root.addView(header)
         header.addView(text("超级岛 Fusion", 26f).apply { setTypeface(null, Typeface.BOLD) })
-        header.addView(text("0.3.1 Alpha · Android 实况通知", 12f, muted))
+        header.addView(text("0.4.0 Alpha · Android 实况通知", 12f, muted))
         status = text("", 13f, muted).apply { setPadding(0, dp(8), 0, dp(4)) }
         header.addView(status)
         val permissionRow = paddedRow()
@@ -204,46 +204,47 @@ class MainActivity : Activity() {
         val current = modeValues.indexOf(mode(app.pkg)).coerceAtLeast(0)
         AlertDialog.Builder(this).setTitle(app.label + " · 上岛模式")
             .setSingleChoiceItems(modeLabels.toTypedArray(), current) { dialog, which ->
-                if (which == 2) {
-                    dialog.dismiss()
-                    AlertDialog.Builder(this)
-                        .setTitle("开启实验性消息岛？")
-                        .setMessage("普通聊天不属于 Android 推荐的实况场景，系统可能拒绝显示。仅针对本应用已发出的通知，短时展示 5 秒。关闭详细内容时仅显示新消息。")
-                        .setNegativeButton("取消", null)
-                        .setPositiveButton("开启") { _, _ ->
-                            prefs.edit().putString("mode:${app.pkg}", "message").apply()
-                            adapter.notifyDataSetChanged()
-                        }.show()
-                } else {
+                dialog.dismiss()
+                if (which == 2) chooseDuration(app)
+                else {
                     prefs.edit().putString("mode:${app.pkg}", modeValues[which]).apply()
-                    dialog.dismiss(); adapter.notifyDataSetChanged()
+                    adapter.notifyDataSetChanged()
                 }
-            }.setNeutralButton("原通知设置") { _,_ ->
-                chooseOriginalNotification(app)
             }.setNegativeButton("取消", null).show()
     }
 
-    private fun chooseOriginalNotification(app: AppRow) {
-        if(mode(app.pkg) != "message") {
-            Toast.makeText(this,"此设置仅适用于消息模式",Toast.LENGTH_SHORT).show(); return
+    private fun chooseDuration(app: AppRow) {
+        val key = "duration:${app.pkg}"
+        val options = MessageTiming.seconds.map {
+            if (it == 0) "B   跟随原通知" else "A   显示 $it 秒"
+        }.toTypedArray()
+        val selected = MessageTiming.seconds.indexOf(MessageTiming.read(prefs, app.pkg))
+        val note = text("两种模式都保留原通知。跟随模式在原通知撤销或被清除时结束。上岛期间通知栏会有 Fusion 卡片。系统可能提前收起消息岛。", 14f, muted).apply {
+            setPadding(dp(22), dp(16), dp(22), dp(8))
+            setBackgroundColor(Color.rgb(245,247,249))
         }
-        val key = "dismiss_source:${app.pkg}"
-        val selected = if(prefs.getBoolean(key,false)) 1 else 0
+        val choices = ListView(this).apply {
+            choiceMode = ListView.CHOICE_MODE_SINGLE
+            adapter = ArrayAdapter<String>(this@MainActivity, android.R.layout.simple_list_item_single_choice, options)
+            setItemChecked(selected, true)
+        }
+        val layout = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            addView(note)
+            addView(choices, LinearLayout.LayoutParams(-1, -2))
+        }
         AlertDialog.Builder(this)
-            .setTitle(app.label + " · 原通知")
-            .setSingleChoiceItems(arrayOf("保留原通知（推荐）","上岛后清除原通知（实验）"), selected) { d,i ->
-                d.dismiss()
-                if(i==0) {
-                    prefs.edit().putBoolean(key,false).apply(); adapter.notifyDataSetChanged()
-                } else {
-                    AlertDialog.Builder(this).setTitle("确认清除原通知？")
-                        .setMessage("只在系统确认提升实况通知后尝试清除该应用原消息通知。原通知无法恢复；岛约 5 秒后消失，通知栏可能不再保留该消息。原应用聊天记录不由 Fusion 删除，但未读角标或提示可能受影响。原横幅可能先出现。")
-                        .setNegativeButton("取消",null)
-                        .setPositiveButton("确认启用") { _,_ ->
-                            prefs.edit().putBoolean(key,true).apply(); adapter.notifyDataSetChanged()
-                        }.show()
-                }
-            }.setNegativeButton("取消",null).show()
+            .setTitle(app.label + " · 消息停留时间")
+            .setView(layout)
+            .setNegativeButton("取消", null)
+            .setPositiveButton("保存") { _, _ ->
+                val seconds = MessageTiming.seconds.getOrNull(choices.checkedItemPosition)
+                    ?: return@setPositiveButton
+                prefs.edit().putString("mode:${app.pkg}", "message")
+                    .putInt(key, seconds).apply()
+                adapter.notifyDataSetChanged()
+                Toast.makeText(this, "已保存，请确认应用开关已打开", Toast.LENGTH_SHORT).show()
+            }.show()
     }
 
     private inner class AppAdapter : BaseAdapter() {
@@ -266,10 +267,11 @@ class MainActivity : Activity() {
             val col = LinearLayout(this@MainActivity).apply { orientation = LinearLayout.VERTICAL }
             col.addView(text(app.label, 16f).apply { setTypeface(null,Typeface.BOLD); maxLines = 1 })
             val index = modeValues.indexOf(mode(app.pkg)).coerceAtLeast(0)
-            val original = if(mode(app.pkg) == "message") {
-                if(prefs.getBoolean("dismiss_source:${app.pkg}",false)) " · 清除原通知" else " · 保留原通知"
-            } else ""
-            col.addView(text(modeLabels[index] + original + "  ›", 13f, accent))
+            val description = if (mode(app.pkg) == "message") {
+                val seconds = MessageTiming.read(prefs, app.pkg)
+                if (seconds == 0) "消息 · 跟随原通知" else "消息 · ${seconds}秒 · 保留原通知"
+            } else modeLabels[index]
+            col.addView(text(description + "  ›", 13f, accent))
             row.addView(col, LinearLayout.LayoutParams(0,-2,1f))
             col.setOnClickListener { chooseMode(app) }
             icon.setOnClickListener { chooseMode(app) }
