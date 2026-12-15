@@ -271,7 +271,7 @@ class RelayService : NotificationListenerService() {
         if(!allowed(c) || !FusionState.connected) { remove(key); return }
         if(Build.VERSION.SDK_INT < 37) return
         try {
-            val mi = c.route == "mi" || c.route == "mi1"
+            val mi = IslandLab.miOnly(c.route)
             if(!nm.areNotificationsEnabled() || (!mi && !nm.canPostPromotedNotifications())) {
                 remove(key); FusionState.status = "实况通知权限不可用"; return
             }
@@ -294,7 +294,6 @@ class RelayService : NotificationListenerService() {
                 .setVisibility(Notification.VISIBILITY_PRIVATE)
                 .setOnlyAlertOnce(true)
                 .setOngoing(true)
-            if (!mi) builder.setRequestPromotedOngoing(true).setShortCriticalText(c.chip)
             if (ttl > 0L) builder.setTimeoutAfter(ttl)
             // Use source small icon when accessible. Some SystemUI versions still use Fusion's attribution.
             c.originalIcon?.let { icon ->
@@ -305,11 +304,8 @@ class RelayService : NotificationListenerService() {
             c.progress?.let { builder.setProgress(100,it,false) }
             appBitmap(c.pkg)?.let { builder.setLargeIcon(it) }
             c.click?.let { builder.setContentIntent(it) }
-            val built = builder.build()
-            if (mi) IslandLab.attach(built, c.cardTitle, c.text, c.chip, c.duration,
-                appBitmap(c.pkg)?.let { Icon.createWithBitmap(it) }
-                    ?: Icon.createWithResource(this, android.R.drawable.ic_dialog_info),
-                if (c.route == "mi1") 1 else 2)
+            val built = IslandLab.buildNative(this, builder, c.route, c.cardTitle, c.text,
+                c.chip, c.duration, appBitmap(c.pkg), c.click)
             nm.notify(tagName,id,built)
             old?.expiry?.let { main.removeCallbacks(it) }
             val expiry = Runnable {
@@ -318,7 +314,7 @@ class RelayService : NotificationListenerService() {
             records[key] = Record(id,c,SystemClock.elapsedRealtime(),ttl,expiry)
             if (ttl > 0L) main.postDelayed(expiry,ttl)
             if (c.mode == "message") ListenerHealth.mark(this, "消息转发")
-            FusionState.status = (if (mi) "已提交小米协议 · " else "已提交 Android · ") + c.label + (c.progress?.let { " $it%" } ?: "")
+            FusionState.status = "已提交 " + IslandLab.label(c.route) + " · " + c.label + (c.progress?.let { " $it%" } ?: "")
         } catch(e: Exception) {
             FusionState.status = "自动上岛异常：${e.javaClass.simpleName}"
         }
@@ -464,8 +460,34 @@ internal object IslandLab {
     const val CHANNEL = "fusion_xiaomi_v6"
     const val TEST = 9002
     var service: java.lang.ref.WeakReference<RelayService>? = null
-    val routes = listOf("mi1", "mi", "android", "source")
-    val names = listOf("小米 A · 属性 1", "小米 B · 属性 2（原版）", "Android 实况", "仅原通知（不上岛）")
+    val routes = listOf("android", "dual", "dual_ui", "mi1", "mi", "source")
+    val names = listOf("Android 实况", "混合 1 · 基础", "混合 2 · 首展与操作",
+        "旧版小米 A · 属性 1", "旧版小米 B · 属性 2", "仅原通知（不上岛）")
+    fun label(route: String) = names[routes.indexOf(route)]
+    fun miOnly(route: String) = route == "mi1" || route == "mi"
+    private const val OPEN = "miui.focus.action_fusion_open"
+
+    // One Notification and one content intent. Never synthesize a cross-app launch.
+    fun buildNative(ctx: Context, builder: Notification.Builder, route: String,
+                    title: String, detail: String, chip: String, seconds: Int,
+                    bitmap: Bitmap?, click: PendingIntent?): Notification {
+        require(route in routes && route != "source")
+        if (!miOnly(route)) builder.setRequestPromotedOngoing(true).setShortCriticalText(chip)
+        if (route == "android") return builder.build()
+        val rich = route == "dual_ui"
+        val action = if (rich && click != null && click.isActivity) {
+            val icon = Icon.createWithResource(ctx, android.R.drawable.ic_menu_view)
+            Notification.Action.Builder(icon,"打开",click).build()
+        } else null
+        if (action != null) builder.addAction(action)
+        val n = builder.build()
+        val image = bitmap?.let { Icon.createWithBitmap(it) }
+            ?: Icon.createWithResource(ctx, android.R.drawable.ic_dialog_info)
+        val small = if (rich) n.smallIcon ?: image else image
+        attach(n,title,detail,chip,seconds,image,if (route == "mi") 2 else 1,
+            rich,small,action,miOnly(route))
+        return n
+    }
     fun route(prefs: SharedPreferences, pkg: String): String {
         val default = if (prefs.getBoolean("bar:$pkg", false)) "source" else "android"
         return prefs.getString("route:$pkg", default)?.takeIf { it in routes } ?: default
@@ -477,24 +499,59 @@ internal object IslandLab {
     }
 
     // Xiaomi client-side island schema. Use our own business name and original activity intent.
-    fun attach(n: Notification, title: String, detail: String, chip: String, seconds: Int, icon: Icon, property: Int) {
+    private fun attach(n: Notification, title: String, detail: String, chip: String, seconds: Int,
+                       icon: Icon, property: Int, rich: Boolean, small: Icon,
+                       action: Notification.Action?, filter: Boolean) {
         require(property == 1 || property == 2)
         val imageKey = "miui.focus.pic_fusion"
         val pic = JSONObject().put("type",1).put("pic",imageKey)
         val left = JSONObject().put("type",1).put("picInfo",pic)
             .put("textInfo",JSONObject().put("title",chip).put("useHighLight",false))
+        val smallKey = "miui.focus.pic_fusion_small"
+        val smallPic = if (rich) JSONObject().put("type",1).put("pic",smallKey) else pic
+        val big = JSONObject().put("imageTextInfoLeft",left)
+        if (!rich) big.put("picInfo",pic)
         val island = JSONObject().put("islandProperty",property)
-            .put("bigIslandArea", JSONObject().put("imageTextInfoLeft",left).put("picInfo",pic))
-            .put("smallIslandArea",JSONObject().put("picInfo",pic))
+            .put("bigIslandArea",big)
+            .put("smallIslandArea",JSONObject().put("picInfo",smallPic))
         if (seconds > 0) island.put("islandTimeout",seconds)
         val data = JSONObject().put("protocol",1).put("business","fusion_message")
             .put("updatable",true).put("reopen","reopen")
-            .put("islandFirstFloat",false).put("enableFloat",false)
-            .put("filterWhenNoPermission",true)
+            .put("islandFirstFloat",rich).put("enableFloat",false)
+            .put("filterWhenNoPermission",filter)
             .put("param_island",island)
             .put("baseInfo",JSONObject().put("type",2).put("title",title).put("content",detail))
-        n.extras.putBundle("miui.focus.pics", Bundle().apply { putParcelable(imageKey,icon) })
+        if (action != null) {
+            n.extras.putBundle("miui.focus.actions",Bundle().apply { putParcelable(OPEN,action) })
+            data.put("actions",org.json.JSONArray().put(JSONObject().put("action",OPEN)))
+        }
+        n.extras.putBundle("miui.focus.pics", Bundle().apply {
+            putParcelable(imageKey,icon)
+            if (rich) putParcelable(smallKey,small)
+        })
         n.extras.putString("miui.focus.param",JSONObject().put("param_v2",data).toString())
+    }
+
+    // Retain only the latest structural result per test, never titles, body or intents.
+    fun sample(ctx: Context, token: Long, route: String) {
+        val prefs = ctx.getSharedPreferences("probe", Context.MODE_PRIVATE)
+        if (prefs.getLong("token",0L) != token) return
+        val flags = runCatching {
+            val manager = ctx.getSystemService(NotificationManager::class.java)
+            val n = manager.activeNotifications.firstOrNull { it.id == TEST && it.tag == null }?.notification
+            if (n == null) "未见自测通知" else {
+                val promoted = (n.flags and Notification.FLAG_PROMOTED_ONGOING) != 0
+                val hasMi = n.extras.containsKey("miui.focus.param")
+                "实况提升 $promoted · 小米字段 $hasMi · 操作 ${n.actions?.size ?: 0}"
+            }
+        }.getOrDefault("读取失败")
+        prefs.edit().putString("sample:$route",flags).apply()
+    }
+    fun summary(ctx: Context): String {
+        val prefs = ctx.getSharedPreferences("probe", Context.MODE_PRIVATE)
+        return routes.take(3).joinToString("\n") { route ->
+            label(route) + "\n" + prefs.getString("sample:$route","未测")
+        }
     }
 
     // User-initiated inspection. Only report structural flags, no notification text or intents.
@@ -532,7 +589,7 @@ internal object IslandLab {
                             "属性 ${island.optInt("islandProperty",-1)} · 协议 ${data.optInt("protocol",-1)}" +
                                 "\n首展 ${flag(data,"islandFirstFloat")} · 持续 ${flag(data,"updatable")}" +
                                 "\n大岛 $layout\n小岛 ${small != null} · 图 ${pics} · 基础类型 ${base?.optInt("type",-1) ?: -1}" +
-                                "\n操作数 ${n.actions?.size ?: 0} · 持续标志 ${item.isOngoing}"
+                                "\n操作数 ${n.actions?.size ?: 0} · 小米操作 ${data.optJSONArray("actions")?.length() ?: 0} · 持续标志 ${item.isOngoing}"
                         }
                     }
                 }.getOrDefault("格式未知")
