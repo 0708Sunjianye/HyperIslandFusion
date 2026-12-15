@@ -94,11 +94,11 @@ class RelayService : NotificationListenerService() {
         val big = e.getCharSequence(Notification.EXTRA_BIG_TEXT)?.toString().orEmpty()
         val lines = e.getCharSequenceArray(Notification.EXTRA_TEXT_LINES)
             ?.map { it.toString() }.orEmpty()
-        val messages = runCatching {
-            Notification.MessagingStyle.Message.getMessagesFromBundleArray(
-                e.getParcelableArray(Notification.EXTRA_MESSAGES)
-            )
-        }.getOrDefault(emptyList())
+        val messages: List<Notification.MessagingStyle.Message> = runCatching {
+            val bundles = e.getParcelableArray(Notification.EXTRA_MESSAGES)
+            if (bundles.isNullOrEmpty()) emptyList<Notification.MessagingStyle.Message>()
+            else Notification.MessagingStyle.Message.getMessagesFromBundleArray(bundles).toList()
+        }.getOrElse { emptyList() }
         val latest = messages.lastOrNull()
         val sender = latest?.senderPerson?.name?.toString()
             .orEmpty().ifBlank { title }
@@ -107,7 +107,7 @@ class RelayService : NotificationListenerService() {
             .ifBlank { body }
             .ifBlank { lines.lastOrNull().orEmpty() }
         val messageTexts = messages.joinToString(" ") {
-            "${it.senderPerson?.name.orEmpty()} ${it.text.orEmpty()}"
+            "${it.senderPerson?.name?.toString().orEmpty()} ${it.text?.toString().orEmpty()}"
         }
         val searchable = "$title $body $big ${lines.joinToString(" ")} $sender $actual $messageTexts"
         val signature = listOf(title,body,big,lines,sender,actual,latest?.timestamp).hashCode()
