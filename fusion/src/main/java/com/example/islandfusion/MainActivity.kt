@@ -83,7 +83,7 @@ class MainActivity : Activity() {
         }
         root.addView(header)
         header.addView(text("超级岛 Fusion", 26f).apply { setTypeface(null, Typeface.BOLD) })
-        header.addView(text("0.5.0 Alpha · 无需在最近任务中保留设置页", 12f, muted))
+        header.addView(text("0.6.0 Alpha · 原生岛实验", 12f, muted))
         status = text("", 13f, muted).apply { setPadding(0, dp(8), 0, dp(4)) }
         header.addView(status)
         val permissionRow = paddedRow()
@@ -139,7 +139,7 @@ class MainActivity : Activity() {
         }
         root.addView(list, LinearLayout.LayoutParams(-1, 0, 1f))
         val bottom = paddedRow().apply { setPadding(dp(12),0,dp(12),0) }
-        bottom.addView(button("测试超级岛") { testLive() }, LinearLayout.LayoutParams(0,-2,1f))
+        bottom.addView(button("原生岛实验") { openLab() }, LinearLayout.LayoutParams(0,-2,1f))
         bottom.addView(button("监听诊断") { diagnostics() }, LinearLayout.LayoutParams(0,-2,1f))
         root.addView(bottom)
     }
@@ -206,7 +206,7 @@ class MainActivity : Activity() {
         AlertDialog.Builder(this).setTitle(app.label + " · 上岛模式")
             .setSingleChoiceItems(modeLabels.toTypedArray(), current) { dialog, which ->
                 dialog.dismiss()
-                if (which == 2) chooseDisplay(app)
+                if (which == 2) chooseRoute(app)
                 else {
                     prefs.edit().putString("mode:${app.pkg}", modeValues[which]).apply()
                     adapter.notifyDataSetChanged()
@@ -214,34 +214,27 @@ class MainActivity : Activity() {
             }.setNegativeButton("取消", null).show()
     }
 
-    private fun chooseDisplay(app: AppRow) {
-        val single = prefs.getBoolean("bar:${app.pkg}", false)
-        AlertDialog.Builder(this).setTitle(app.label + " · 消息显示方式")
-            .setSingleChoiceItems(arrayOf("系统原生岛（会有额外卡片）", "单卡悬浮条（下拉尝试小窗）"),
-                if (single) 1 else 0) { dialog, index ->
+    private fun chooseRoute(app: AppRow) {
+        AlertDialog.Builder(this).setTitle(app.label + " · 消息通道")
+            .setSingleChoiceItems(IslandLab.names.toTypedArray(),
+                IslandLab.routes.indexOf(IslandLab.route(prefs, app.pkg))) { dialog, index ->
                 dialog.dismiss()
-                if (index == 1 && !Settings.canDrawOverlays(this)) {
-                    AlertDialog.Builder(this).setTitle("允许 Fusion 显示悬浮条？")
-                        .setMessage("单卡模式使用独立悬浮条。开启“显示在其他应用上层”后，请返回重新选择单卡模式并保存。微信的悬浮通知可以保持关闭。")
-                        .setNegativeButton("取消", null)
-                        .setPositiveButton("去设置") { _, _ ->
-                            runCatching {
-                                startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName")))
-                            }.onFailure {
-                                Toast.makeText(this,"请在系统设置中搜索悬浮窗，允许 Fusion 显示", Toast.LENGTH_LONG).show()
-                            }
-                        }.show()
-                } else chooseDuration(app, index == 1)
-            }.setNegativeButton("取消", null).show()
+                val route = IslandLab.routes[index]
+                if (route == "source") {
+                    prefs.edit().putString("mode:${app.pkg}","message")
+                        .putString("route:${app.pkg}",route).apply()
+                    adapter.notifyDataSetChanged()
+                } else chooseDuration(app, route)
+            }.setNegativeButton("取消",null).show()
     }
 
-    private fun chooseDuration(app: AppRow, single: Boolean) {
+    private fun chooseDuration(app: AppRow, route: String) {
         val key = "duration:${app.pkg}"
         val options = MessageTiming.seconds.map {
             if (it == 0) "B   跟随原通知" else "A   显示 $it 秒"
         }.toTypedArray()
         val selected = MessageTiming.seconds.indexOf(MessageTiming.read(prefs, app.pkg))
-        val note = text(if (single) "只保留原通知。点按打开，下拉尝试小窗，上滑收起。系统可能全屏打开或拒绝启动。" else "保留原通知。原生岛会附带 Fusion 卡片，系统可能提前收起。", 14f, muted).apply {
+        val note = text("保留原通知，可能出现第二张卡片。小米通道需系统支持，失败时不自动切换。手势由系统控制。", 14f, muted).apply {
             setPadding(dp(22), dp(16), dp(22), dp(8))
             setBackgroundColor(Color.rgb(245,247,249))
         }
@@ -263,7 +256,7 @@ class MainActivity : Activity() {
                 val seconds = MessageTiming.seconds.getOrNull(choices.checkedItemPosition)
                     ?: return@setPositiveButton
                 prefs.edit().putString("mode:${app.pkg}", "message")
-                    .putBoolean("bar:${app.pkg}", single).putInt(key, seconds).apply()
+                    .putString("route:${app.pkg}",route).putInt(key, seconds).apply()
                 adapter.notifyDataSetChanged()
                 Toast.makeText(this, "已保存，请确认应用开关已打开", Toast.LENGTH_SHORT).show()
             }.show()
@@ -291,10 +284,9 @@ class MainActivity : Activity() {
             val index = modeValues.indexOf(mode(app.pkg)).coerceAtLeast(0)
             val description = if (mode(app.pkg) == "message") {
                 val seconds = MessageTiming.read(prefs, app.pkg)
-                val kind = if (prefs.getBoolean("bar:${app.pkg}",false)) {
-                    if (Settings.canDrawOverlays(this@MainActivity)) "单卡悬浮条" else "单卡 · 缺悬浮窗权限"
-                } else "原生岛"
-                if (seconds == 0) "$kind · 跟随原通知" else "$kind · ${seconds}秒"
+                val route = IslandLab.route(prefs,app.pkg)
+                val label = IslandLab.names[IslandLab.routes.indexOf(route)]
+                if (route == "source") label else label + if (seconds == 0) " · 跟随" else " · ${seconds}秒"
             } else modeLabels[index]
             col.addView(text(description + "  ›", 13f, accent))
             row.addView(col, LinearLayout.LayoutParams(0,-2,1f))
@@ -314,24 +306,62 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun testLive() {
+    private fun openLab() {
+        val nm = getSystemService(NotificationManager::class.java)
+        AlertDialog.Builder(this).setTitle("原生岛实验 · 每次测试 2 分钟")
+            .setItems(arrayOf("1   小米协议 → Fusion 测试页", "2   Android 实况 → 同一测试页",
+                "3   查看时钟与 Fusion 对照", "4   清除自测通知")) { _, option ->
+                when (option) {
+                    0, 1 -> sendProbe(option == 0)
+                    2 -> {
+                        val result = getSharedPreferences("probe", MODE_PRIVATE).getString("last","暂无记录")
+                        val report = "最近自测页面状态（仅 Fusion）\n$result\n\n" + IslandLab.snapshot() +
+                            "\n\n字段存在不代表上岛。多窗口也可能是分屏，请目视确认下拉和上滑。"
+                        AlertDialog.Builder(this).setTitle("原生岛对照")
+                            .setMessage(report).setPositiveButton("确定",null).show()
+                    }
+                    3 -> nm.cancel(IslandLab.TEST)
+                }
+            }.setNegativeButton("关闭",null).show()
+    }
+
+    private fun sendProbe(mi: Boolean) {
         if (Build.VERSION.SDK_INT < 37) return
         val nm = getSystemService(NotificationManager::class.java)
         if (!nm.areNotificationsEnabled()) {
-            Toast.makeText(this, "请先开启通知权限", Toast.LENGTH_SHORT).show(); return
+            Toast.makeText(this, "请先开启通知权限", Toast.LENGTH_SHORT).show()
+            return
         }
         runCatching {
-            nm.createNotificationChannel(NotificationChannel("fusion_live_updates","Android 实况通知",NotificationManager.IMPORTANCE_HIGH))
-            val n = Notification.Builder(this,"fusion_live_updates")
-                .setSmallIcon(android.R.drawable.ic_popup_sync)
-                .setContentTitle("Fusion 测试")
-                .setContentText("实验进度 65%")
-                .setOngoing(true).setOnlyAlertOnce(true)
-                .setRequestPromotedOngoing(true).setShortCriticalText("65%")
-                .setProgress(100,65,false).setTimeoutAfter(120000L).build()
-            nm.notify(9002,n)
-            Toast.makeText(this,"已发送，请返回桌面查看",Toast.LENGTH_SHORT).show()
-        }.onFailure { Toast.makeText(this,it.javaClass.simpleName,Toast.LENGTH_LONG).show() }
+            val channel = IslandLab.channel()
+            nm.createNotificationChannel(channel)
+            check(nm.getNotificationChannel(channel.id)?.importance != NotificationManager.IMPORTANCE_NONE) {
+                "请开启原生协议实验通知频道"
+            }
+            nm.cancel(IslandLab.TEST)
+            val name = if (mi) "小米协议" else "Android 实况"
+            val token = android.os.SystemClock.elapsedRealtimeNanos()
+            val intent = Intent(this, IslandProbeActivity::class.java)
+                .putExtra("testName",name).putExtra("token", token)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)
+            val action = android.app.PendingIntent.getActivity(this, 602, intent,
+                android.app.PendingIntent.FLAG_CANCEL_CURRENT or android.app.PendingIntent.FLAG_IMMUTABLE)
+            val title = "Fusion · $name"
+            val body = "展开后下拉，观察测试页是否进入小窗"
+            val builder = Notification.Builder(this,channel.id)
+                .setSmallIcon(android.R.drawable.ic_dialog_info)
+                .setContentTitle(title).setContentText(body).setContentIntent(action)
+                .setOngoing(true).setOnlyAlertOnce(true).setTimeoutAfter(120000L)
+                .setVisibility(Notification.VISIBILITY_PRIVATE)
+            if (!mi) builder.setRequestPromotedOngoing(true).setShortCriticalText("测试")
+            val notification = builder.build()
+            if (mi) IslandLab.attach(notification,title,body,"测试",120,
+                android.graphics.drawable.Icon.createWithResource(this,android.R.drawable.ic_dialog_info))
+            getSharedPreferences("probe",MODE_PRIVATE).edit().putLong("token",token)
+                .putString("last","$name · 尚未进入测试页").apply()
+            nm.notify(IslandLab.TEST,notification)
+            Toast.makeText(this,"已提交 $name，请返回桌面观察",Toast.LENGTH_LONG).show()
+        }.onFailure { Toast.makeText(this,it.message ?: it.javaClass.simpleName,Toast.LENGTH_LONG).show() }
     }
 
     private fun diagnostics() {
@@ -362,4 +392,53 @@ class MainActivity : Activity() {
     }
     override fun onPause() { main.removeCallbacks(tick); super.onPause() }
     override fun onDestroy() { refreshGeneration++; main.removeCallbacksAndMessages(null); super.onDestroy() }
+}
+
+
+class IslandProbeActivity : Activity() {
+    private lateinit var result: TextView
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        val pad = (resources.displayMetrics.density * 20).toInt()
+        val panel = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_HORIZONTAL
+            setPadding(pad,pad*2,pad,pad*2)
+            setBackgroundColor(Color.rgb(245,247,249))
+        }
+        result = TextView(this).apply {
+            textSize = 20f
+            setTextColor(Color.rgb(19,99,115))
+            gravity = Gravity.CENTER
+        }
+        panel.addView(result)
+        panel.addView(TextView(this).apply {
+            text = "若当前是小窗，请用系统手势向上收起，观察是否回到岛。全屏打开不算小窗成功。"
+            setPadding(0,pad,0,pad)
+            setTextColor(Color.DKGRAY)
+        })
+        panel.addView(Button(this).apply {
+            text = "结束本次测试"
+            setOnClickListener {
+                if (currentTest()) getSystemService(NotificationManager::class.java).cancel(IslandLab.TEST)
+                finishAndRemoveTask()
+            }
+        })
+        setContentView(ScrollView(this).apply { addView(panel) })
+    }
+    private fun currentTest() = intent.getLongExtra("token",-1L) ==
+        getSharedPreferences("probe",MODE_PRIVATE).getLong("token",0L)
+    private fun render(multi: Boolean) {
+        if (!::result.isInitialized) return
+        val name = intent.getStringExtra("testName") ?: "Fusion"
+        val state = if (multi) "系统报告多窗口" else "系统未报告多窗口"
+        result.text = "$name\n$state"
+        if (currentTest()) getSharedPreferences("probe",MODE_PRIVATE).edit()
+            .putString("last","$name · $state").apply()
+    }
+    override fun onResume() { super.onResume(); render(isInMultiWindowMode) }
+    override fun onMultiWindowModeChanged(inMultiWindowMode: Boolean, newConfig: android.content.res.Configuration) {
+        super.onMultiWindowModeChanged(inMultiWindowMode, newConfig)
+        render(inMultiWindowMode)
+    }
 }
