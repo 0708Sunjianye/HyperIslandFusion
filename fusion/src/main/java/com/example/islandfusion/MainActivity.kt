@@ -83,7 +83,7 @@ class MainActivity : Activity() {
         }
         root.addView(header)
         header.addView(text("超级岛 Fusion", 26f).apply { setTypeface(null, Typeface.BOLD) })
-        header.addView(text("0.6.0 Alpha · 原生岛实验", 12f, muted))
+        header.addView(text("0.6.1 Alpha · 原生岛实验", 12f, muted))
         status = text("", 13f, muted).apply { setPadding(0, dp(8), 0, dp(4)) }
         header.addView(status)
         val permissionRow = paddedRow()
@@ -309,23 +309,24 @@ class MainActivity : Activity() {
     private fun openLab() {
         val nm = getSystemService(NotificationManager::class.java)
         AlertDialog.Builder(this).setTitle("原生岛实验 · 每次测试 2 分钟")
-            .setItems(arrayOf("1   小米协议 → Fusion 测试页", "2   Android 实况 → 同一测试页",
-                "3   查看时钟与 Fusion 对照", "4   清除自测通知")) { _, option ->
+            .setItems(arrayOf("A   小米属性 1 · 信息展示", "B   小米属性 2 · 原版对照",
+                "Android 实况", "查看时钟与 Fusion 对照", "清除自测通知")) { _, option ->
                 when (option) {
-                    0, 1 -> sendProbe(option == 0)
-                    2 -> {
+                    0, 1, 2 -> sendProbe(if (option == 2) 0 else option + 1)
+                    3 -> {
                         val result = getSharedPreferences("probe", MODE_PRIVATE).getString("last","暂无记录")
                         val report = "最近自测页面状态（仅 Fusion）\n$result\n\n" + IslandLab.snapshot() +
-                            "\n\n字段存在不代表上岛。多窗口也可能是分屏，请目视确认下拉和上滑。"
+                            "\n\n-1 表示未读取到数值。Android 实况提升不代表小米岛状态。请返回桌面观察。"
                         AlertDialog.Builder(this).setTitle("原生岛对照")
                             .setMessage(report).setPositiveButton("确定",null).show()
                     }
-                    3 -> nm.cancel(IslandLab.TEST)
+                    4 -> nm.cancel(IslandLab.TEST)
                 }
             }.setNegativeButton("关闭",null).show()
     }
 
-    private fun sendProbe(mi: Boolean) {
+    private fun sendProbe(property: Int) {
+        val mi = property != 0
         if (Build.VERSION.SDK_INT < 37) return
         val nm = getSystemService(NotificationManager::class.java)
         if (!nm.areNotificationsEnabled()) {
@@ -340,9 +341,14 @@ class MainActivity : Activity() {
             }
             nm.cancel(IslandLab.TEST)
             val name = if (mi) "小米协议" else "Android 实况"
+            val runLabel = when (property) {
+                1 -> "A · 属性 1"
+                2 -> "B · 属性 2"
+                else -> name
+            }
             val token = android.os.SystemClock.elapsedRealtimeNanos()
             val intent = Intent(this, IslandProbeActivity::class.java)
-                .putExtra("testName",name).putExtra("token", token)
+                .putExtra("testName",runLabel).putExtra("token", token)
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)
             val action = android.app.PendingIntent.getActivity(this, 602, intent,
                 android.app.PendingIntent.FLAG_CANCEL_CURRENT or android.app.PendingIntent.FLAG_IMMUTABLE)
@@ -356,11 +362,11 @@ class MainActivity : Activity() {
             if (!mi) builder.setRequestPromotedOngoing(true).setShortCriticalText("测试")
             val notification = builder.build()
             if (mi) IslandLab.attach(notification,title,body,"测试",120,
-                android.graphics.drawable.Icon.createWithResource(this,android.R.drawable.ic_dialog_info))
+                android.graphics.drawable.Icon.createWithResource(this,android.R.drawable.ic_dialog_info),property)
             getSharedPreferences("probe",MODE_PRIVATE).edit().putLong("token",token)
-                .putString("last","$name · 尚未进入测试页").apply()
+                .putString("last","$runLabel · 尚未进入测试页").apply()
             nm.notify(IslandLab.TEST,notification)
-            Toast.makeText(this,"已提交 $name，请返回桌面观察",Toast.LENGTH_LONG).show()
+            Toast.makeText(this,"已提交 $runLabel，请返回桌面观察",Toast.LENGTH_LONG).show()
         }.onFailure { Toast.makeText(this,it.message ?: it.javaClass.simpleName,Toast.LENGTH_LONG).show() }
     }
 
