@@ -83,7 +83,7 @@ class MainActivity : Activity() {
         }
         root.addView(header)
         header.addView(text("超级岛 Fusion", 26f).apply { setTypeface(null, Typeface.BOLD) })
-        header.addView(text("0.4.0 Alpha · Android 实况通知", 12f, muted))
+        header.addView(text("0.4.1 Alpha · 无需在最近任务中保留设置页", 12f, muted))
         status = text("", 13f, muted).apply { setPadding(0, dp(8), 0, dp(4)) }
         header.addView(status)
         val permissionRow = paddedRow()
@@ -99,6 +99,7 @@ class MainActivity : Activity() {
             isChecked = prefs.getBoolean("enabled", false)
             setOnCheckedChangeListener { _, checked ->
                 prefs.edit().putBoolean("enabled", checked).apply()
+                ListenerHealth.sync(this@MainActivity)
             }
         }
         header.addView(global)
@@ -139,7 +140,7 @@ class MainActivity : Activity() {
         root.addView(list, LinearLayout.LayoutParams(-1, 0, 1f))
         val bottom = paddedRow().apply { setPadding(dp(12),0,dp(12),0) }
         bottom.addView(button("测试超级岛") { testLive() }, LinearLayout.LayoutParams(0,-2,1f))
-        bottom.addView(button("诊断 / 清除测试") { diagnostics() }, LinearLayout.LayoutParams(0,-2,1f))
+        bottom.addView(button("监听诊断") { diagnostics() }, LinearLayout.LayoutParams(0,-2,1f))
         root.addView(bottom)
     }
 
@@ -316,6 +317,7 @@ class MainActivity : Activity() {
         val promoted = if (Build.VERSION.SDK_INT >= 37 && n != null)
             (n.flags and Notification.FLAG_PROMOTED_ONGOING) != 0 else null
         Thread {
+            val health = ListenerHealth.report(this@MainActivity)
             val protocol = runCatching { Settings.System.getInt(contentResolver,"notification_focus_protocol",0) }.getOrNull()
             val focus = runCatching {
                 val args=Bundle().apply { putString("package",packageName) }
@@ -324,7 +326,7 @@ class MainActivity : Activity() {
             main.post {
                 if (!isDestroyed && !isFinishing) AlertDialog.Builder(this)
                     .setTitle("诊断")
-                    .setMessage("Android ${Build.VERSION.RELEASE} · API ${Build.VERSION.SDK_INT}\nProtocol: $protocol\ncanShowFocus: $focus\nAllowed: $ready\n测试通知 Promoted: $promoted")
+                    .setMessage("$health\n\nAndroid ${Build.VERSION.RELEASE} · API ${Build.VERSION.SDK_INT}\nProtocol: $protocol\ncanShowFocus: $focus\nAllowed: $ready\n测试通知 Promoted: $promoted")
                     .setNeutralButton("清除测试") { _,_ -> nm.cancel(9002) }
                     .setPositiveButton("确定",null).show()
             }
@@ -332,7 +334,7 @@ class MainActivity : Activity() {
     }
 
     override fun onResume() {
-        super.onResume(); loadApps(); main.removeCallbacks(tick); main.post(tick)
+        super.onResume(); ListenerHealth.sync(this); loadApps(); main.removeCallbacks(tick); main.post(tick)
     }
     override fun onPause() { main.removeCallbacks(tick); super.onPause() }
     override fun onDestroy() { refreshGeneration++; main.removeCallbacksAndMessages(null); super.onDestroy() }
