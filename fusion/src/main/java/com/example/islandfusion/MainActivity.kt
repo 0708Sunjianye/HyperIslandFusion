@@ -33,6 +33,42 @@ class MainActivity : Activity() {
         root.addView(text("超级岛 Fusion", 28f))
         root.addView(text("0.1 alpha · 小米 14 Pro / OS 4 测试目标\n免 Root · 无 Shizuku 依赖 · 原生 SDK 实验"))
         status = text(""); root.addView(status)
+        root.addView(button("检测超级岛权限") {
+    Thread {
+        val protocol = runCatching {
+            Settings.System.getInt(
+                contentResolver,
+                "notification_focus_protocol",
+                0
+            )
+        }.getOrNull()
+
+        val focus = try {
+            val args = Bundle()
+            args.putString("package", packageName)
+            val result = contentResolver.call(
+                android.net.Uri.parse(
+                    "content://miui.statusbar.notification.public"
+                ),
+                "canShowFocus", null, args
+            )
+            result?.get("canShowFocus")?.toString() ?: "未知"
+        } catch (e: Exception) {
+            "查询失败: ${e.javaClass.simpleName}"
+        }
+
+        runOnUiThread {
+            android.app.AlertDialog.Builder(this)
+                .setTitle("超级岛权限诊断")
+                .setMessage(
+                    "Protocol: $protocol\n" +
+                    "canShowFocus: $focus"
+                )
+                .setPositiveButton("确定", null)
+                .show()
+        }
+    }.start()
+})
         root.addView(button("1. 授予通知发送权限") {
             if (Build.VERSION.SDK_INT >= 33) requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 10)
             else Toast.makeText(this, "当前系统无需此运行时授权", Toast.LENGTH_SHORT).show()
