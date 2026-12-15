@@ -83,7 +83,7 @@ class MainActivity : Activity() {
         }
         root.addView(header)
         header.addView(text("超级岛 Fusion", 26f).apply { setTypeface(null, Typeface.BOLD) })
-        header.addView(text("0.6.1 Alpha · 原生岛实验", 12f, muted))
+        header.addView(text("0.6.2 Alpha · 原生岛实验", 12f, muted))
         status = text("", 13f, muted).apply { setPadding(0, dp(8), 0, dp(4)) }
         header.addView(status)
         val permissionRow = paddedRow()
@@ -231,10 +231,10 @@ class MainActivity : Activity() {
     private fun chooseDuration(app: AppRow, route: String) {
         val key = "duration:${app.pkg}"
         val options = MessageTiming.seconds.map {
-            if (it == 0) "B   跟随原通知" else "A   显示 $it 秒"
+            if (it == 0) "跟随原通知" else "显示 $it 秒"
         }.toTypedArray()
         val selected = MessageTiming.seconds.indexOf(MessageTiming.read(prefs, app.pkg))
-        val note = text("保留原通知，可能出现第二张卡片。小米通道需系统支持，失败时不自动切换。手势由系统控制。", 14f, muted).apply {
+        val note = text("保留原通知，可能出现第二张卡片。混合 2 会申请首次展开，可能显示正文。小窗手势由系统控制。", 14f, muted).apply {
             setPadding(dp(22), dp(16), dp(22), dp(8))
             setBackgroundColor(Color.rgb(245,247,249))
         }
@@ -309,15 +309,16 @@ class MainActivity : Activity() {
     private fun openLab() {
         val nm = getSystemService(NotificationManager::class.java)
         AlertDialog.Builder(this).setTitle("原生岛实验 · 每次测试 2 分钟")
-            .setItems(arrayOf("A   小米属性 1 · 信息展示", "B   小米属性 2 · 原版对照",
-                "Android 实况", "查看时钟与 Fusion 对照", "清除自测通知")) { _, option ->
+            .setItems(arrayOf("① Android 实况 · 对照", "② 混合 1 · 基础",
+                "③ 混合 2 · 首展与操作", "查看三组结果与时钟对照", "清除自测通知")) { _, option ->
                 when (option) {
-                    0, 1, 2 -> sendProbe(if (option == 2) 0 else option + 1)
+                    0, 1, 2 -> sendProbe(IslandLab.routes[option])
                     3 -> {
                         val result = getSharedPreferences("probe", MODE_PRIVATE).getString("last","暂无记录")
-                        val report = "最近自测页面状态（仅 Fusion）\n$result\n\n" + IslandLab.snapshot() +
-                            "\n\n-1 表示未读取到数值。Android 实况提升不代表小米岛状态。请返回桌面观察。"
-                        AlertDialog.Builder(this).setTitle("原生岛对照")
+                        val report = "各组最近一次提交后约 1.5 秒\n" + IslandLab.summary(this) +
+                            "\n\n最近自测页面\n$result\n\n当前通知结构\n" + IslandLab.snapshot() +
+                            "\n\n小米字段、实况提升都无法证明手势生效。请目视确认下拉和回岛。"
+                        AlertDialog.Builder(this).setTitle("混合协议对照")
                             .setMessage(report).setPositiveButton("确定",null).show()
                     }
                     4 -> nm.cancel(IslandLab.TEST)
@@ -325,8 +326,7 @@ class MainActivity : Activity() {
             }.setNegativeButton("关闭",null).show()
     }
 
-    private fun sendProbe(property: Int) {
-        val mi = property != 0
+    private fun sendProbe(route: String) {
         if (Build.VERSION.SDK_INT < 37) return
         val nm = getSystemService(NotificationManager::class.java)
         if (!nm.areNotificationsEnabled()) {
@@ -340,32 +340,27 @@ class MainActivity : Activity() {
                 "请开启原生协议实验通知频道"
             }
             nm.cancel(IslandLab.TEST)
-            val name = if (mi) "小米协议" else "Android 实况"
-            val runLabel = when (property) {
-                1 -> "A · 属性 1"
-                2 -> "B · 属性 2"
-                else -> name
-            }
+            val runLabel = IslandLab.label(route)
             val token = android.os.SystemClock.elapsedRealtimeNanos()
             val intent = Intent(this, IslandProbeActivity::class.java)
                 .putExtra("testName",runLabel).putExtra("token", token)
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)
             val action = android.app.PendingIntent.getActivity(this, 602, intent,
                 android.app.PendingIntent.FLAG_CANCEL_CURRENT or android.app.PendingIntent.FLAG_IMMUTABLE)
-            val title = "Fusion · $name"
+            val title = "Fusion · 原生岛测试"
             val body = "展开后下拉，观察测试页是否进入小窗"
             val builder = Notification.Builder(this,channel.id)
                 .setSmallIcon(android.R.drawable.ic_dialog_info)
                 .setContentTitle(title).setContentText(body).setContentIntent(action)
                 .setOngoing(true).setOnlyAlertOnce(true).setTimeoutAfter(120000L)
                 .setVisibility(Notification.VISIBILITY_PRIVATE)
-            if (!mi) builder.setRequestPromotedOngoing(true).setShortCriticalText("测试")
-            val notification = builder.build()
-            if (mi) IslandLab.attach(notification,title,body,"测试",120,
-                android.graphics.drawable.Icon.createWithResource(this,android.R.drawable.ic_dialog_info),property)
-            getSharedPreferences("probe",MODE_PRIVATE).edit().putLong("token",token)
-                .putString("last","$runLabel · 尚未进入测试页").apply()
+            val notification = IslandLab.buildNative(this,builder,route,title,body,"测试",120,null,action)
             nm.notify(IslandLab.TEST,notification)
+            getSharedPreferences("probe",MODE_PRIVATE).edit().putLong("token",token)
+                .putString("sample:$route","等待读取，请留出 2 秒")
+                .putString("last","$runLabel · 尚未进入测试页").apply()
+            val app = applicationContext
+            Handler(Looper.getMainLooper()).postDelayed({ IslandLab.sample(app,token,route) },1500L)
             Toast.makeText(this,"已提交 $runLabel，请返回桌面观察",Toast.LENGTH_LONG).show()
         }.onFailure { Toast.makeText(this,it.message ?: it.javaClass.simpleName,Toast.LENGTH_LONG).show() }
     }
