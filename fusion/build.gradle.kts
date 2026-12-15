@@ -6,8 +6,8 @@ android {
         applicationId = "com.example.islandfusion"
         minSdk = 31
         targetSdk = 36
-        versionCode = 1
-        versionName = "0.1-alpha"
+        versionCode = 3
+        versionName = "0.3-alpha"
     }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_11
