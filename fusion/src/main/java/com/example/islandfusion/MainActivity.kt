@@ -83,7 +83,7 @@ class MainActivity : Activity() {
         }
         root.addView(header)
         header.addView(text("超级岛 Fusion", 26f).apply { setTypeface(null, Typeface.BOLD) })
-        header.addView(text("0.4.1 Alpha · 无需在最近任务中保留设置页", 12f, muted))
+        header.addView(text("0.5.0 Alpha · 无需在最近任务中保留设置页", 12f, muted))
         status = text("", 13f, muted).apply { setPadding(0, dp(8), 0, dp(4)) }
         header.addView(status)
         val permissionRow = paddedRow()
@@ -206,7 +206,7 @@ class MainActivity : Activity() {
         AlertDialog.Builder(this).setTitle(app.label + " · 上岛模式")
             .setSingleChoiceItems(modeLabels.toTypedArray(), current) { dialog, which ->
                 dialog.dismiss()
-                if (which == 2) chooseDuration(app)
+                if (which == 2) chooseDisplay(app)
                 else {
                     prefs.edit().putString("mode:${app.pkg}", modeValues[which]).apply()
                     adapter.notifyDataSetChanged()
@@ -214,13 +214,34 @@ class MainActivity : Activity() {
             }.setNegativeButton("取消", null).show()
     }
 
-    private fun chooseDuration(app: AppRow) {
+    private fun chooseDisplay(app: AppRow) {
+        val single = prefs.getBoolean("bar:${app.pkg}", false)
+        AlertDialog.Builder(this).setTitle(app.label + " · 消息显示方式")
+            .setSingleChoiceItems(arrayOf("系统原生岛（会有额外卡片）", "单卡悬浮条（下拉尝试小窗）"),
+                if (single) 1 else 0) { dialog, index ->
+                dialog.dismiss()
+                if (index == 1 && !Settings.canDrawOverlays(this)) {
+                    AlertDialog.Builder(this).setTitle("允许 Fusion 显示悬浮条？")
+                        .setMessage("单卡模式使用独立悬浮条。开启“显示在其他应用上层”后，请返回重新选择单卡模式并保存。微信的悬浮通知可以保持关闭。")
+                        .setNegativeButton("取消", null)
+                        .setPositiveButton("去设置") { _, _ ->
+                            runCatching {
+                                startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName")))
+                            }.onFailure {
+                                Toast.makeText(this,"请在系统设置中搜索悬浮窗，允许 Fusion 显示", Toast.LENGTH_LONG).show()
+                            }
+                        }.show()
+                } else chooseDuration(app, index == 1)
+            }.setNegativeButton("取消", null).show()
+    }
+
+    private fun chooseDuration(app: AppRow, single: Boolean) {
         val key = "duration:${app.pkg}"
         val options = MessageTiming.seconds.map {
             if (it == 0) "B   跟随原通知" else "A   显示 $it 秒"
         }.toTypedArray()
         val selected = MessageTiming.seconds.indexOf(MessageTiming.read(prefs, app.pkg))
-        val note = text("两种模式都保留原通知。跟随模式在原通知撤销或被清除时结束。上岛期间通知栏会有 Fusion 卡片。系统可能提前收起消息岛。", 14f, muted).apply {
+        val note = text(if (single) "只保留原通知。点按打开，下拉尝试小窗，上滑收起。系统可能全屏打开或拒绝启动。" else "保留原通知。原生岛会附带 Fusion 卡片，系统可能提前收起。", 14f, muted).apply {
             setPadding(dp(22), dp(16), dp(22), dp(8))
             setBackgroundColor(Color.rgb(245,247,249))
         }
@@ -242,7 +263,7 @@ class MainActivity : Activity() {
                 val seconds = MessageTiming.seconds.getOrNull(choices.checkedItemPosition)
                     ?: return@setPositiveButton
                 prefs.edit().putString("mode:${app.pkg}", "message")
-                    .putInt(key, seconds).apply()
+                    .putBoolean("bar:${app.pkg}", single).putInt(key, seconds).apply()
                 adapter.notifyDataSetChanged()
                 Toast.makeText(this, "已保存，请确认应用开关已打开", Toast.LENGTH_SHORT).show()
             }.show()
@@ -270,7 +291,10 @@ class MainActivity : Activity() {
             val index = modeValues.indexOf(mode(app.pkg)).coerceAtLeast(0)
             val description = if (mode(app.pkg) == "message") {
                 val seconds = MessageTiming.read(prefs, app.pkg)
-                if (seconds == 0) "消息 · 跟随原通知" else "消息 · ${seconds}秒 · 保留原通知"
+                val kind = if (prefs.getBoolean("bar:${app.pkg}",false)) {
+                    if (Settings.canDrawOverlays(this@MainActivity)) "单卡悬浮条" else "单卡 · 缺悬浮窗权限"
+                } else "原生岛"
+                if (seconds == 0) "$kind · 跟随原通知" else "$kind · ${seconds}秒"
             } else modeLabels[index]
             col.addView(text(description + "  ›", 13f, accent))
             row.addView(col, LinearLayout.LayoutParams(0,-2,1f))
