@@ -1,6 +1,20 @@
 package com.example.islandfusion
 
 import android.app.Notification
+import android.app.ActivityOptions
+import android.app.KeyguardManager
+import android.content.IntentFilter
+import android.graphics.Rect
+import android.graphics.PixelFormat
+import android.graphics.drawable.GradientDrawable
+import android.provider.Settings
+import android.view.Gravity
+import android.view.MotionEvent
+import android.view.WindowManager
+import android.widget.TextView
+import android.widget.LinearLayout
+import android.widget.ImageView
+import android.widget.Toast
 import android.app.job.JobInfo
 import android.app.job.JobScheduler
 import android.app.job.JobService
@@ -36,7 +50,7 @@ class RelayService : NotificationListenerService() {
         val key: String, val sourceKey: String, val pkg: String, val label: String,
         val text: String, val mode: String, val progress: Int?, val signature: Int,
         val click: PendingIntent?, val chip: String, val cardTitle: String,
-        val originalIcon: Icon?, val duration: Int
+        val originalIcon: Icon?, val duration: Int, val bar: Boolean
     )
     private data class Record(
         val id: Int, val candidate: Candidate, val sentAt: Long, val ttl: Long,
@@ -55,7 +69,7 @@ class RelayService : NotificationListenerService() {
     private val nm get() = getSystemService(NotificationManager::class.java)
     private val listener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
         if (key == null || key == "enabled" || key == "allowed" || key == "details" ||
-            key.startsWith("mode:") || key.startsWith("duration:")) {
+            key.startsWith("bar:") || key.startsWith("mode:") || key.startsWith("duration:")) {
             main.post {
                 if (!FusionState.connected) return@post
                 if (key == null || !prefs.getBoolean("enabled", false) || key == "details") {
@@ -89,7 +103,11 @@ class RelayService : NotificationListenerService() {
     }
 
     override fun onCreate() {
-        super.onCreate(); prefs.registerOnSharedPreferenceChangeListener(listener)
+        super.onCreate()
+        val filter = IntentFilter(Intent.ACTION_SCREEN_OFF).apply { addAction(Intent.ACTION_USER_PRESENT) }
+        if (Build.VERSION.SDK_INT >= 33) registerReceiver(screen, filter, Context.RECEIVER_NOT_EXPORTED)
+        else registerReceiver(screen, filter)
+        prefs.registerOnSharedPreferenceChangeListener(listener)
     }
     override fun onListenerConnected() {
         super.onListenerConnected()
@@ -111,6 +129,7 @@ class RelayService : NotificationListenerService() {
         ListenerHealth.recover(this)
     }
     override fun onDestroy() {
+        unregisterReceiver(screen)
         prefs.unregisterOnSharedPreferenceChangeListener(listener)
         FusionState.connected = false; clearAll(); main.removeCallbacksAndMessages(null)
         super.onDestroy()
@@ -120,7 +139,8 @@ class RelayService : NotificationListenerService() {
     private fun mode(pkg: String) = prefs.getString("mode:$pkg", "progress") ?: "progress"
     private fun allowed(c: Candidate) =
         prefs.getBoolean("enabled",false) && c.pkg in FusionState.allowed(this) && mode(c.pkg) == c.mode &&
-        (c.mode != "message" || c.duration == MessageTiming.read(prefs,c.pkg))
+        (c.mode != "message" || (c.duration == MessageTiming.read(prefs,c.pkg) &&
+            c.bar == prefs.getBoolean("bar:${c.pkg}", false)))
 
 
     private data class MessageFields(
@@ -226,7 +246,8 @@ class RelayService : NotificationListenerService() {
         }
         val key = if(selectedMode == "message") "message:$pkg" else sbn.key
         queue(Candidate(key,sbn.key,pkg,label,detail,selectedMode,progress,signature,n.contentIntent,
-            chip,cardTitle,n.smallIcon,if (selectedMode == "message") MessageTiming.read(prefs,pkg) else 300))
+            chip,cardTitle,n.smallIcon,if (selectedMode == "message") MessageTiming.read(prefs,pkg) else 300,
+            selectedMode == "message" && prefs.getBoolean("bar:$pkg",false)))
     }
 
     private fun queue(c: Candidate) {
@@ -263,6 +284,16 @@ class RelayService : NotificationListenerService() {
         if(!allowed(c) || !FusionState.connected) { remove(key); return }
         if(Build.VERSION.SDK_INT < 37) return
         try {
+            if (c.bar) {
+                val old = records[key]
+                old?.expiry?.let { main.removeCallbacks(it) }
+                val ttl = c.duration * 1000L
+                val expiry = Runnable { remove(key) }
+                records[key] = Record(-1, c, SystemClock.elapsedRealtime(), ttl, expiry)
+                if (ttl > 0L) main.postDelayed(expiry, ttl)
+                showBar(c)
+                return
+            }
             if(!nm.areNotificationsEnabled() || !nm.canPostPromotedNotifications()) {
                 remove(key); FusionState.status = "实况通知权限不可用"; return
             }
@@ -348,10 +379,148 @@ class RelayService : NotificationListenerService() {
         pending.remove(key)
         records.remove(key)?.let {
             main.removeCallbacks(it.expiry)
-            runCatching { nm.cancel(tagName,it.id) }
+            if (it.candidate.bar) {
+                if (visibleKey == key) {
+                    hideBar()
+                    main.post { if (visibleKey == null) showLatest() }
+                }
+            } else runCatching { nm.cancel(tagName,it.id) }
+            Unit
         }
     }
+    private var barView: LinearLayout? = null
+    private var visibleKey: String? = null
+    private val wm by lazy { getSystemService(Context.WINDOW_SERVICE) as WindowManager }
+    private val screen = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            if (intent.action == Intent.ACTION_SCREEN_OFF) hideBar()
+            if (intent.action == Intent.ACTION_USER_PRESENT) showLatest()
+        }
+    }
+
+    private fun unlocked(): Boolean =
+        (getSystemService(Context.POWER_SERVICE) as android.os.PowerManager).isInteractive &&
+        !(getSystemService(Context.KEYGUARD_SERVICE) as KeyguardManager).isKeyguardLocked
+
+    private fun hideBar() {
+        barView?.let { view -> runCatching { wm.removeViewImmediate(view) } }
+        barView = null
+        visibleKey = null
+    }
+
+    private fun showLatest() {
+        if (!FusionState.connected) return
+        records.values.filter { it.candidate.bar && allowed(it.candidate) &&
+            (it.ttl == 0L || SystemClock.elapsedRealtime() - it.sentAt < it.ttl) }
+            .maxByOrNull { it.sentAt }?.let { showBar(it.candidate) }
+    }
+
+    private fun px(dp: Int) = (resources.displayMetrics.density * dp + 0.5f).toInt()
+
+    private fun showBar(c: Candidate) {
+        hideBar()
+        if (!unlocked()) return
+        if (!Settings.canDrawOverlays(this)) {
+            FusionState.status = "请允许 Fusion 显示悬浮窗"
+            return
+        }
+        val row = LinearLayout(this).apply {
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(px(14), 0, px(16), 0)
+            background = GradientDrawable().apply {
+                setColor(0xFA15171D.toInt())
+                cornerRadius = px(24).toFloat()
+            }
+            elevation = px(5).toFloat()
+            filterTouchesWhenObscured = true
+        }
+        appBitmap(c.pkg)?.let { bitmap ->
+            row.addView(ImageView(this).apply { setImageBitmap(bitmap) },
+                LinearLayout.LayoutParams(px(26), px(26)).apply { marginEnd = px(9) })
+        }
+        val title = TextView(this).apply {
+            text = c.cardTitle + "  " + c.text
+            setTextColor(android.graphics.Color.WHITE)
+            textSize = 14f
+            maxLines = 1
+            maxWidth = minOf(px(270), (resources.displayMetrics.widthPixels - px(108)).coerceAtLeast(px(80)))
+            ellipsize = android.text.TextUtils.TruncateAt.END
+        }
+        row.addView(title)
+        val params = WindowManager.LayoutParams(
+            WindowManager.LayoutParams.WRAP_CONTENT, px(46),
+            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_SECURE,
+            PixelFormat.TRANSLUCENT
+        ).apply {
+            gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
+            y = px(6)
+        }
+        var startY = 0f
+        var startX = 0f
+        row.setOnClickListener { openMessage(c, false) }
+        row.setOnTouchListener { view, event ->
+            val dy = event.rawY - startY
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    startY = event.rawY
+                    startX = event.rawX
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    params.y = px(6) + dy.toInt().coerceIn(0, px(105))
+                    runCatching { wm.updateViewLayout(view, params) }
+                    title.text = if (dy >= px(48)) "松手尝试小窗打开 · " + c.label else c.cardTitle + "  " + c.text
+                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    params.y = px(6)
+                    runCatching { wm.updateViewLayout(view, params) }
+                    title.text = c.cardTitle + "  " + c.text
+                    if (event.actionMasked == MotionEvent.ACTION_UP && barView === view) {
+                        when {
+                            dy >= px(48) -> openMessage(c, true)
+                            dy < -px(16) || kotlin.math.abs(event.rawX - startX) > px(55) -> remove(c.key)
+                            kotlin.math.abs(dy) < px(12) -> view.performClick()
+                        }
+                    }
+                }
+            }
+            true
+        }
+        runCatching { wm.addView(row, params) }.onSuccess {
+            barView = row
+            visibleKey = c.key
+            FusionState.status = "单卡悬浮条 · " + c.label
+            ListenerHealth.mark(this, "消息转发")
+        }.onFailure { FusionState.status = "悬浮条失败 · " + it.javaClass.simpleName }
+    }
+
+    private fun openMessage(c: Candidate, small: Boolean) {
+        if (!unlocked() || !allowed(c) || records[c.key]?.candidate !== c || c.key in pending) return
+        val action = c.click
+        if (action == null || !action.isActivity || action.creatorPackage != c.pkg) {
+            Toast.makeText(this,"请从原通知打开此消息",Toast.LENGTH_SHORT).show()
+            return
+        }
+        runCatching {
+            val options = ActivityOptions.makeBasic()
+            if (Build.VERSION.SDK_INT >= 36) {
+                options.setPendingIntentBackgroundActivityStartMode(
+                    ActivityOptions.MODE_BACKGROUND_ACTIVITY_START_ALLOW_IF_VISIBLE)
+            }
+            if (small) {
+                val r = wm.currentWindowMetrics.bounds
+                val x = r.width() / 8
+                val y = r.height() / 6
+                options.setLaunchBounds(Rect(r.left+x, r.top+y, r.right-x, r.bottom-y))
+            }
+            action.send(this, 0, null, null, null, null, options.toBundle())
+        }.onFailure {
+            Toast.makeText(this,"未能打开，请点微信原通知",Toast.LENGTH_SHORT).show()
+        }
+    }
+
     private fun clearAll() {
+        hideBar()
         (records.keys + pending.keys + scheduled.keys).toSet().forEach { remove(it) }
         lastMessage.clear()
     }
