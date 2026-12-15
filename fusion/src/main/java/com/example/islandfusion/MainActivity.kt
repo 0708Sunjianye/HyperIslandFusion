@@ -83,7 +83,8 @@ class MainActivity : Activity() {
         }
         root.addView(header)
         header.addView(text("超级岛 Fusion", 26f).apply { setTypeface(null, Typeface.BOLD) })
-        header.addView(text("0.6.2 Alpha · 原生岛实验", 12f, muted))
+        header.addView(text("0.7.0 Alpha · 整合实验", 12f, muted))
+        header.addView(text("原生双向小窗与一次性授权：未验证", 12f, muted))
         status = text("", 13f, muted).apply { setPadding(0, dp(8), 0, dp(4)) }
         header.addView(status)
         val permissionRow = paddedRow()
@@ -197,9 +198,46 @@ class MainActivity : Activity() {
         adapter.notifyDataSetChanged()
     }
 
-    private val modeLabels = listOf("下载 / 进度", "持续服务", "消息提醒（实验）")
-    private val modeValues = listOf("progress", "ongoing", "message")
+    private val modeLabels = listOf("下载 / 进度", "持续服务", "消息提醒（实验）", "自动识别任务", "仅原通知（不上岛）")
+    private val modeValues = listOf("progress", "ongoing", "message", "auto", "source")
     private fun mode(pkg: String) = prefs.getString("mode:$pkg", "progress") ?: "progress"
+
+    private fun appSettings(app: AppRow) {
+        val privacy = if (prefs.getBoolean("privacy:${app.pkg}", false)) "隐藏内容" else "跟随全局"
+        val rate = IntegrationPolicy.progressInterval(prefs,app.pkg)
+        AlertDialog.Builder(this).setTitle(app.label + " · 独立设置")
+            .setItems(arrayOf("上岛模式", "消息隐私 · $privacy", "进度刷新 · ${rate}ms",
+                "原通知权限与入口诊断", "打开系统通知设置")) { _, choice ->
+                when (choice) {
+                    0 -> chooseMode(app)
+                    1 -> AlertDialog.Builder(this).setTitle("消息隐私")
+                        .setSingleChoiceItems(arrayOf("跟随全局隐私设置", "始终隐藏此应用内容"),
+                            if (prefs.getBoolean("privacy:${app.pkg}",false)) 1 else 0) { d, which ->
+                            prefs.edit().putBoolean("privacy:${app.pkg}", which == 1).apply()
+                            d.dismiss(); adapter.notifyDataSetChanged()
+                        }.setNegativeButton("取消",null).show()
+                    2 -> AlertDialog.Builder(this).setTitle("进度刷新间隔（系统仍可能限速）")
+                        .setSingleChoiceItems(arrayOf("快速 · 350ms", "均衡 · 700ms", "省电 · 1500ms"),
+                            IntegrationPolicy.intervals.indexOf(rate)) { d, which ->
+                            prefs.edit().putInt("rate:${app.pkg}",IntegrationPolicy.intervals[which].toInt()).apply()
+                            d.dismiss(); adapter.notifyDataSetChanged()
+                        }.setNegativeButton("取消",null).show()
+                    3 -> {
+                        val manager = getSystemService(NotificationManager::class.java)
+                        val delegate = runCatching { manager.canNotifyAsPackage(app.pkg) }.getOrNull()
+                        val report = "原应用通知始终保留。\n通知代理授权：${delegate ?: "未知"}\n" +
+                            "未授权时不能替原应用发布或修改通知。\n" +
+                            "原生下拉和回岛仍未验证；实况岛不能代表小米协议鉴权。"
+                        AlertDialog.Builder(this).setTitle(app.label).setMessage(report)
+                            .setPositiveButton("确定",null).show()
+                    }
+                    4 -> runCatching {
+                        startActivity(Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                            .putExtra(Settings.EXTRA_APP_PACKAGE,app.pkg))
+                    }.onFailure { Toast.makeText(this,"无法打开应用通知设置",Toast.LENGTH_SHORT).show() }
+                }
+            }.setNegativeButton("关闭",null).show()
+    }
 
     private fun chooseMode(app: AppRow) {
         val current = modeValues.indexOf(mode(app.pkg)).coerceAtLeast(0)
@@ -288,10 +326,11 @@ class MainActivity : Activity() {
                 val label = IslandLab.names[IslandLab.routes.indexOf(route)]
                 if (route == "source") label else label + if (seconds == 0) " · 跟随" else " · ${seconds}秒"
             } else modeLabels[index]
-            col.addView(text(description + "  ›", 13f, accent))
+            val privacyMark = if (prefs.getBoolean("privacy:${app.pkg}",false)) " · 隐藏内容" else ""
+            col.addView(text(description + privacyMark + "  ›", 13f, accent))
             row.addView(col, LinearLayout.LayoutParams(0,-2,1f))
-            col.setOnClickListener { chooseMode(app) }
-            icon.setOnClickListener { chooseMode(app) }
+            col.setOnClickListener { appSettings(app) }
+            icon.setOnClickListener { appSettings(app) }
             row.addView(Switch(this@MainActivity).apply {
                 contentDescription = app.label + "上岛开关"
                 isChecked = app.pkg in FusionState.allowed(this@MainActivity)
@@ -383,6 +422,14 @@ class MainActivity : Activity() {
                     .setTitle("诊断")
                     .setMessage("$health\n\nAndroid ${Build.VERSION.RELEASE} · API ${Build.VERSION.SDK_INT}\nProtocol: $protocol\ncanShowFocus: $focus\nAllowed: $ready\n测试通知 Promoted: $promoted")
                     .setNeutralButton("清除测试") { _,_ -> nm.cancel(9002) }
+                    .setNegativeButton("复制诊断") { _,_ ->
+                        val clipboard = getSystemService(android.content.ClipboardManager::class.java)
+                        clipboard.setPrimaryClip(android.content.ClipData.newPlainText("Fusion 诊断",
+                            "$health\nAndroid ${Build.VERSION.RELEASE} · API ${Build.VERSION.SDK_INT}\n" +
+                            "Protocol: $protocol\ncanShowFocus: $focus\nAllowed: $ready\n测试通知 Promoted: $promoted\n" +
+                            "原生鉴权与双向小窗：未验证"))
+                        Toast.makeText(this,"已复制不含消息正文的诊断",Toast.LENGTH_SHORT).show()
+                    }
                     .setPositiveButton("确定",null).show()
             }
         }.start()
